@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,13 +23,33 @@ var dashboardScript string
 // and close it when monitoring ends; the zero value is not a running server.
 type Dashboard struct {
 	// URL is the bound loopback endpoint, including an assigned ephemeral port.
-	URL    string
-	server *http.Server
+	URL            string
+	server         *http.Server
+	benchmarksRoot string
+	modelFetcher   func(context.Context) ([]string, error)
+	mu             sync.Mutex
+	cachedModels   []string
+	catalogFetched time.Time
 }
 
-// NewDashboard starts a GET-only server bound to 127.0.0.1 and validates loopback
-// Host headers. Port zero selects an ephemeral port; the caller owns Close.
+// NewDashboard starts a GET-only server bound to 127.0.0.1 with default catalog
+// options. Port zero selects an ephemeral port; the caller owns Close.
 func NewDashboard(store *Store, port int) (*Dashboard, error) {
+	return NewDashboardWithOptions(store, port, DashboardOptions{})
+}
+
+// NewDashboardWithOptions starts the same read-only server with explicit catalog
+// discovery and model fetcher settings. It never starts runs or accepts mutations.
+func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (*Dashboard, error) {
+	root := options.BenchmarksRoot
+	if root == "" {
+		root = "./benchmarks"
+	}
+	fetcher := options.ModelFetcher
+	if fetcher == nil {
+		fetcher = fetchOpenRouterModels
+	}
+	d := &Dashboard{benchmarksRoot: root, modelFetcher: fetcher}
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		return nil, err
@@ -77,6 +98,15 @@ func NewDashboard(store *Store, port int) (*Dashboard, error) {
 				return
 			}
 			send(w, 200, runs, "application/json")
+		case "/api/catalog":
+			benchmarks, manifestModels, _ := discoverCatalog(d.benchmarksRoot)
+			models, available := d.catalogModels(r.Context(), manifestModels)
+			send(w, 200, catalogResponse{
+				Benchmarks:            benchmarks,
+				Models:                models,
+				Other:                 true,
+				ModelCatalogAvailable: available,
+			}, "application/json")
 		default:
 			if !strings.HasPrefix(path, "/api/runs/") {
 				send(w, 404, Record{"error": "Not found"}, "application/json")
@@ -105,9 +135,38 @@ func NewDashboard(store *Store, port int) (*Dashboard, error) {
 		}
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	d := &Dashboard{URL: fmt.Sprintf("http://%s", address), server: server}
+	d.URL = fmt.Sprintf("http://%s", address)
+	d.server = server
 	go func() { _ = server.Serve(listener) }()
 	return d, nil
+}
+
+// catalogModels merges manifest models with a cached upstream result. Fetch
+// failures fall back to manifest models without exposing upstream error text.
+func (d *Dashboard) catalogModels(ctx context.Context, manifestModels []string) ([]string, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	merge := func(groups ...[]string) []string {
+		values := map[string]bool{}
+		for _, group := range groups {
+			for _, model := range group {
+				if model != "" {
+					values[model] = true
+				}
+			}
+		}
+		return sortedKeys(values)
+	}
+	if !d.catalogFetched.IsZero() && time.Since(d.catalogFetched) < catalogCacheTTL {
+		return merge(manifestModels, d.cachedModels), true
+	}
+	fetched, err := d.modelFetcher(ctx)
+	if err != nil {
+		return merge(manifestModels), false
+	}
+	d.cachedModels = fetched
+	d.catalogFetched = time.Now()
+	return merge(manifestModels, d.cachedModels), true
 }
 
 // Close shuts down monitoring, allowing at most five seconds for active requests.
