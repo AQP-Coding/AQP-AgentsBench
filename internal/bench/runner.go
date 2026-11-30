@@ -639,6 +639,8 @@ func defaultAdapterFactory(runtimeHandle Runtime, container string, command []st
 		return NewPiAdapter(runtimeHandle, container, command)
 	case "opencode":
 		return NewOpenCodeAdapter(runtimeHandle, container, command)
+	case "antigravity":
+		return NewAntigravityAdapter(runtimeHandle, container, command)
 	default:
 		return nil
 	}

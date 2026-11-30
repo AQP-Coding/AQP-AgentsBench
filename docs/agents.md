@@ -1,8 +1,9 @@
 # Agent and container integration
 
-The adapters implement Pi JSONL RPC and OpenCode v1.2 HTTP APIs. Deterministic
-fixtures prove the local protocol behavior; **a real Docker/agent/model run has
-not been verified**. The offline demo is not agent-compatibility evidence.
+The adapters implement Pi JSONL RPC, OpenCode v1.2 HTTP, and Antigravity ACP
+(`agy acp`) APIs. Deterministic fixtures prove the local protocol behavior; **a
+real Docker/agent/model run has not been verified**. The offline demo is not
+agent-compatibility evidence.
 
 ## Prepare an image
 
@@ -116,6 +117,20 @@ Question replies are `string[][]`, one string-list per question, or `None` to
 reject; see the [question route](https://raw.githubusercontent.com/anomalyco/opencode/v1.2.27/packages/opencode/src/server/routes/question.ts)
 and [generated types](https://raw.githubusercontent.com/anomalyco/opencode/v1.2.27/packages/sdk/js/src/v2/gen/types.gen.ts).
 
+Antigravity starts with `agy acp` and speaks newline-delimited JSON-RPC 2.0 over
+stdio (`protocolVersion: 1`, declaring no client filesystem or terminal
+capabilities). It runs `initialize`, `session/new` (`cwd: "/workspace"`),
+`session/set_config_option` (`configId: "model"`, confirmed in returned
+`configOptions`), and `session/prompt`, requiring `stopReason: "end_turn"`.
+Permission requests (`session/request_permission`) pass complete metadata to the
+human callback; replies must match an offered `optionId`, or JSON `null` to
+cancel. Other agent-to-client requests are rejected with JSON-RPC `-32601`.
+Handshake, model selection, prompt completion, permission requests, and turn
+usage shapes were observed on local `agy 1.5.20`; `agent_message_chunk` text
+streaming follows the public ACP specification and is unverified against live
+`agy`. Harness/proxy wiring for containers is tracked separately in issue #10,
+so `ConfigureHarness` still rejects `antigravity` until that lands.
+
 Human callbacks run separately from readers; stop remains observable while a
 callback waits. The CLI owns counting submitted replies. Cancellation stops the
 container, not just the local `docker exec` client. A blocked host callback cannot
@@ -149,7 +164,7 @@ subagent accounting.
 ## Local checks
 
 ```bash
-go test ./internal/bench -run '^(TestPi|TestOpenCode|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
+go test ./internal/bench -run '^(TestPi|TestOpenCode|TestAntigravity|TestDefaultAdapterFactoryKinds|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
 go test -race ./internal/bench
 AQP_DOCKER_INTEGRATION=1 go test ./internal/bench -run '^TestDockerIntegration' -count=1
 ```
