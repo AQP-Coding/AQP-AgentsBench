@@ -22,7 +22,7 @@
 | Timing, accounting, scoring | `metrics.go`, `scoring.go` |
 | Persistence and change capture | `store.go`, `artifacts.go` |
 | Container runtime and configuration | `docker.go`, `harness.go` |
-| Agent protocols | `adapters.go` (Pi RPC, OpenCode HTTP/SSE), `adapter_antigravity.go` (Antigravity ACP) |
+| Agent protocols | `adapters.go` (Pi RPC, OpenCode HTTP/SSE), `adapter_antigravity.go` (Antigravity ACP), `oauth_antigravity.go` (ephemeral container OAuth login and cleanup) |
 | Model proxy | `gateway.go` |
 | Checks and orchestration | `evaluation.go`, `runner.go`, `answers.go` |
 | User surfaces | `cli.go`, `dashboard.go` (+ `dashboard.html`, `dashboard.js`) |
