@@ -161,6 +161,38 @@ func TestCLIRejectsUnknownAndSiblingOptionsWithoutMutation(t *testing.T) {
 	}
 }
 
+func TestCLIAllowContainerOAuthGateAndSiblingRejection(t *testing.T) {
+	base := t.TempDir()
+	manifest := filepath.Join(base, "agy.json")
+	if err := os.WriteFile(manifest, []byte(`{"version":1,"models":["gemini-3.8-flash"],"agents":[{"id":"agy","kind":"antigravity"}],"tasks":[{"id":"task","prompt":"do it","image":"fixture","evaluation":{"tests":[{"id":"check","score":1,"command":["python3","check.py"]}]}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	artifacts := filepath.Join(base, "artifacts")
+	// Without --allow-container-oauth, run refuses before creating storage.
+	code, _, stderr := invokeCLI(t, context.Background(), "--artifacts", artifacts, "run", manifest)
+	if code != 2 || !strings.Contains(stderr, "--allow-container-oauth") {
+		t.Fatalf("expected OAuth opt-in error, got code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(artifacts); !os.IsNotExist(err) {
+		t.Fatalf("refused antigravity run created artifact storage: stat err=%v", err)
+	}
+	// Sibling commands must reject --allow-container-oauth.
+	for _, args := range [][]string{
+		{"--artifacts", artifacts, "validate", manifest, "--allow-container-oauth"},
+		{"--artifacts", artifacts, "list", "--allow-container-oauth"},
+	} {
+		code, _, stderr = invokeCLI(t, context.Background(), args...)
+		if code != 2 || !strings.Contains(stderr, "unrecognized arguments") {
+			t.Errorf("args %q returned code=%d stderr=%q", args, code, stderr)
+		}
+	}
+	// run --help documents --allow-container-oauth.
+	code, stdout, stderr := invokeCLI(t, context.Background(), "run", "--help")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "--allow-container-oauth") {
+		t.Fatalf("run --help missing --allow-container-oauth: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
 func TestCLIRerunRefusesSimulationRecords(t *testing.T) {
 	store, artifacts := cliStore(t)
 	if err := store.Save(Record{"id": "offline", "status": "completed", "simulation": true}); err != nil {

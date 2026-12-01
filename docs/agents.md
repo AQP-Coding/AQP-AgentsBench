@@ -1,9 +1,12 @@
 # Agent and container integration
 
 The adapters implement Pi JSONL RPC, OpenCode v1.2 HTTP, and Antigravity ACP
-(`agy acp`) APIs. Deterministic fixtures prove the local protocol behavior; **a
-real Docker/agent/model run has not been verified**. The offline demo is not
-agent-compatibility evidence.
+(`agy acp`) APIs. Deterministic fixtures prove local protocol behavior. Real
+Pi/OpenCode Docker/agent/model runs remain unverified; Antigravity (`agy 1.5.20`,
+`gemini-4-hydrogen-low` via `--allow-container-oauth`) has a verified `test1`
+live container run (5/5), while `gentle-ai` inside Antigravity containers and
+broader scenarios remain unverified. The offline demo is not agent-compatibility
+evidence.
 
 ## Prepare an image
 
@@ -130,10 +133,11 @@ it passes complete metadata to the human callback; replies must match an offered
 `optionId` (validated by both `CoerceAnswer` and the adapter), or JSON `null` to
 cancel. Other agent-to-client requests are rejected with JSON-RPC `-32601`. Handshake,
 model selection, prompt completion, permission requests, `logout`, and turn usage
-shapes were observed on local `agy 1.5.20`, and one live `test1` container run with
-`gemini-4-hydrogen-low` (`--allow-container-oauth`) completed 5/5 prior to enabling
-`--dangerously-skip-permissions`; `agent_message_chunk` streaming and live
-`--dangerously-skip-permissions` container runs remain unverified. Container runs
+shapes were observed on local `agy 1.5.20`, and two live `test1` container runs with
+`gemini-4-hydrogen-low` (`--allow-container-oauth`) completed 5/5 (one interactive
+`allow` run and one unattended `--dangerously-skip-permissions` run);
+`agent_message_chunk` streaming, `gentle-ai` in Antigravity containers, and
+cancellation/subagent behavior remain unverified. Container runs
 require explicit `--allow-container-oauth` opt-in, run `task.setup` before per-run
 ephemeral `agy acp --login --disable-telemetry`, wipe `/home/agent/.config/antigravity`
 and `/home/agent/.gemini` before container teardown, and bypass the OpenRouter
