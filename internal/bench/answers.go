@@ -62,6 +62,14 @@ func CoerceAnswer(reply string, metadata Record) (any, error) {
 		}
 		return value, nil
 	}
+	if metadata["method"] == "session/request_permission" {
+		for _, option := range records(metadata["options"]) {
+			if id := text(option["optionId"]); id != "" && id == reply {
+				return reply, nil
+			}
+		}
+		return nil, fmt.Errorf("Permission reply must match an offered optionId")
+	}
 	if metadata["method"] == "select" {
 		found := false
 		for _, option := range stringsOf(metadata["options"]) {

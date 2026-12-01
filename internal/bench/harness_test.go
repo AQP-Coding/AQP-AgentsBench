@@ -234,3 +234,53 @@ func TestStageHarnessRejectsSourceTargetOverlap(t *testing.T) {
 		t.Fatalf("overlapping directory was copied into itself: %v", err)
 	}
 }
+
+func TestConfigureHarnessAntigravityIsolatesHomeAndRejectsStagedSecrets(t *testing.T) {
+	home := t.TempDir()
+	env, err := ConfigureHarness(home, "antigravity", "gemini-3.8-flash", "", "")
+	if err != nil {
+		t.Fatalf("antigravity configure failed: %v", err)
+	}
+	if len(env) != 1 || env["HOME"] != "/home/agent" {
+		t.Fatalf("unexpected antigravity env: %#v", env)
+	}
+	for _, secretPath := range []string{
+		filepath.Join(".config", "antigravity", "plugin-secrets.json"),
+		filepath.Join(".gemini", "oauth_creds.json"),
+	} {
+		dir := t.TempDir()
+		full := filepath.Join(dir, secretPath)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(`{"token":"x"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ConfigureHarness(dir, "antigravity", "gemini-3.8-flash", "", ""); err == nil || !strings.Contains(err.Error(), "credential") {
+			t.Fatalf("%s was not rejected: %v", secretPath, err)
+		}
+		source := t.TempDir()
+		srcFile := filepath.Join(source, filepath.Base(secretPath))
+		if err := os.WriteFile(srcFile, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := StageHarness([]Record{{"source": srcFile, "target": filepath.ToSlash(secretPath)}}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "credential") {
+			t.Fatalf("StageHarness accepted %s: %v", secretPath, err)
+		}
+	}
+	// Workspace validation for antigravity rejects .gemini symlinks and provider overrides.
+	ws := t.TempDir()
+	if err := ValidateWorkspace(ws, "antigravity", "gemini-3.8-flash"); err != nil {
+		t.Fatalf("empty workspace rejected: %v", err)
+	}
+	settings := filepath.Join(ws, ".gemini", "antigravity-cli", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"model":"other-model"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateWorkspace(ws, "antigravity", "gemini-3.8-flash"); err == nil {
+		t.Fatal("expected workspace .gemini model override to be rejected")
+	}
+}
