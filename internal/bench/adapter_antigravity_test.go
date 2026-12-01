@@ -43,6 +43,8 @@ func agyDefault(request Record, out *io.PipeWriter) bool {
 	case "session/set_config_option":
 		value := text(object(request["params"])["value"])
 		agyWrite(out, agyResult(request, Record{"configOptions": agyModelOptions(value)}))
+	case "logout":
+		agyWrite(out, agyResult(request, Record{}))
 	default:
 		return false
 	}
@@ -131,20 +133,27 @@ func TestAntigravityAdapterDrivesACPTurnWithPermissionReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !runtime.stderr || strings.Join(runtime.argv, " ") != "agy acp" {
+	if !runtime.stderr || strings.Join(runtime.argv, " ") != "agy acp --disable-telemetry --dangerously-skip-permissions" {
 		t.Fatalf("argv=%q stderr=%t", runtime.argv, runtime.stderr)
 	}
 	var names []string
 	foundMessage := false
+	var usageEvent Record
 	for _, event := range events {
 		names = append(names, text(event["type"]))
 		if event["type"] == "message" && event["text"] == "line\u2028text" {
 			foundMessage = true
 		}
+		if event["type"] == "agent_usage" {
+			usageEvent = event
+		}
 	}
 	joined := strings.Join(names, ",")
 	if names[0] != "agent_start" || names[len(names)-1] != "agent_end" || !strings.Contains(joined, "agent_wait") || !strings.Contains(joined, "agent_resume") || !foundMessage {
 		t.Fatalf("unexpected lifecycle %v message=%t", names, foundMessage)
+	}
+	if usageEvent == nil || number(usageEvent["input_tokens"]) != 10 || number(usageEvent["output_tokens"]) != 2 || number(usageEvent["total_tokens"]) != 12 || usageEvent["cost_usd"] != nil || usageEvent["usage_source"] != "agent_reported" || usageEvent["gateway_bypassed"] != true {
+		t.Fatalf("unexpected usage event: %#v", usageEvent)
 	}
 	if question != "echo hi" || text(metadata["id"]) != "1" || len(array(metadata["options"])) != 2 {
 		t.Fatalf("question=%q metadata=%#v", question, metadata)
@@ -154,7 +163,7 @@ func TestAntigravityAdapterDrivesACPTurnWithPermissionReply(t *testing.T) {
 	for _, record := range writes {
 		methods = append(methods, text(record["method"]))
 	}
-	if strings.Join(methods, ",") != "initialize,session/new,session/set_config_option,session/prompt," {
+	if strings.Join(methods, ",") != "initialize,session/new,session/set_config_option,session/prompt,,logout" {
 		t.Fatalf("unexpected call order %v", methods)
 	}
 	initialize := object(writes[0]["params"])
@@ -197,7 +206,13 @@ func TestAntigravityAdapterPermissionCancelAndInvalidReply(t *testing.T) {
 			t.Fatal(err)
 		}
 		writes := agyWrites(process)
-		if outcome := object(object(writes[len(writes)-1]["result"])["outcome"]); outcome["outcome"] != "cancelled" {
+		var permReply Record
+		for _, w := range writes {
+			if w["method"] == nil && w["id"] == float64(7) {
+				permReply = w
+			}
+		}
+		if outcome := object(object(permReply["result"])["outcome"]); outcome["outcome"] != "cancelled" {
 			t.Fatalf("outcome=%#v", outcome)
 		}
 	})
@@ -306,9 +321,14 @@ func TestAntigravityAdapterRejectsUnsupportedAgentRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	writes := agyWrites(process)
-	last := writes[len(writes)-1]
-	if code := object(last["error"])["code"]; last["id"] != float64(9) || code != float64(-32601) {
-		t.Fatalf("unsupported request reply=%#v", last)
+	var rejected Record
+	for _, w := range writes {
+		if w["method"] == nil && w["id"] == float64(9) {
+			rejected = w
+		}
+	}
+	if code := object(rejected["error"])["code"]; rejected["id"] != float64(9) || code != float64(-32601) {
+		t.Fatalf("unsupported request reply=%#v", rejected)
 	}
 }
 
@@ -366,4 +386,102 @@ func TestDefaultAdapterFactoryKinds(t *testing.T) {
 	if adapter := defaultAdapterFactory(runtime, "cid", nil, "claude"); adapter != nil {
 		t.Fatalf("unknown kind must stay unsupported, got %T", adapter)
 	}
+}
+
+func TestAntigravityAdapterSelectsSuffixedAgyModelsIDAndListsAvailableOnError(t *testing.T) {
+	sessionNewResult := Record{
+		"sessionId": "s1",
+		"models": Record{
+			"availableModels": []any{
+				Record{"modelId": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)"},
+				Record{"modelId": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"},
+				Record{"modelId": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)"},
+			},
+		},
+		"configOptions": []any{
+			Record{
+				"id": "model", "type": "select", "currentValue": "gemini-4-carbon",
+				"options": []any{
+					Record{"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+					Record{"value": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)"},
+				},
+			},
+			Record{
+				"id": "thought_level", "type": "select", "currentValue": "high",
+				"options": []any{
+					Record{"value": "low", "name": "Low"},
+					Record{"value": "high", "name": "High"},
+				},
+			},
+		},
+	}
+
+	t.Run("suffixed model ID sets both model and thought_level", func(t *testing.T) {
+		currentModel, currentThought := "gemini-4-carbon", "high"
+		process := adapterTestPiProcess(t, "", 0, func(line []byte, out *io.PipeWriter) error {
+			var request Record
+			_ = json.Unmarshal(bytes.TrimSpace(line), &request)
+			switch request["method"] {
+			case "initialize":
+				agyWrite(out, agyResult(request, Record{"protocolVersion": 1}))
+			case "session/new":
+				agyWrite(out, agyResult(request, sessionNewResult))
+			case "session/set_config_option":
+				params := object(request["params"])
+				if params["configId"] == "model" {
+					currentModel = text(params["value"])
+				}
+				if params["configId"] == "thought_level" {
+					currentThought = text(params["value"])
+				}
+				agyWrite(out, agyResult(request, Record{"configOptions": []any{
+					Record{"id": "model", "type": "select", "currentValue": currentModel},
+					Record{"id": "thought_level", "type": "select", "currentValue": currentThought},
+				}}))
+			case "session/prompt":
+				agyWrite(out, agyEndTurn(request))
+			case "logout":
+				agyWrite(out, agyResult(request, Record{}))
+			}
+			return nil
+		})
+		runtime := &adapterTestRuntime{process: process}
+		if err := NewAntigravityAdapter(runtime, "cid", nil).Run(context.Background(), "hi", "gemini-4-carbon-low", func(Record) {}, nil); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		writes := agyWrites(process)
+		var setCalls []string
+		for _, w := range writes {
+			if w["method"] == "session/set_config_option" {
+				p := object(w["params"])
+				setCalls = append(setCalls, text(p["configId"])+"="+text(p["value"]))
+			}
+		}
+		if strings.Join(setCalls, ",") != "model=gemini-4-carbon,thought_level=low" {
+			t.Fatalf("setCalls=%v want [model=gemini-4-carbon thought_level=low]", setCalls)
+		}
+	})
+
+	t.Run("model error lists available models from session/new", func(t *testing.T) {
+		process := adapterTestPiProcess(t, "", 0, func(line []byte, out *io.PipeWriter) error {
+			var request Record
+			_ = json.Unmarshal(bytes.TrimSpace(line), &request)
+			switch request["method"] {
+			case "initialize":
+				agyWrite(out, agyResult(request, Record{"protocolVersion": 1}))
+			case "session/new":
+				agyWrite(out, agyResult(request, sessionNewResult))
+			case "session/set_config_option":
+				agyWrite(out, Record{"jsonrpc": "2.0", "id": request["id"], "error": Record{"code": -32000, "message": "Unknown model ID: gemini-3.8-flash"}})
+			case "logout":
+				agyWrite(out, agyResult(request, Record{}))
+			}
+			return nil
+		})
+		runtime := &adapterTestRuntime{process: process}
+		err := NewAntigravityAdapter(runtime, "cid", nil).Run(context.Background(), "hi", "gemini-3.8-flash", func(Record) {}, nil)
+		if err == nil || !strings.Contains(err.Error(), "Unknown model ID: gemini-3.8-flash") || !strings.Contains(err.Error(), "gemini-4-carbon-low") || !strings.Contains(err.Error(), "gpt-oss-120b-medium") {
+			t.Fatalf("expected available models in error, got %v", err)
+		}
+	})
 }
