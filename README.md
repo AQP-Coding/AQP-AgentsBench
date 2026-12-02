@@ -44,7 +44,9 @@ For an installed CLI, use `go install ./cmd/aqp-bench`, add your Go binary direc
    go run ./cmd/aqp-bench --artifacts .aqp-bench run campaign.json --api-key-env OPENROUTER_API_KEY
    ```
 
-   This command makes real, potentially billable model requests. All main/child model configuration must use the benchmark gateway. The actual OpenRouter key stays on the host; containers get an ephemeral gateway capability. Only local Docker Unix sockets are supported, not remote Docker contexts.
+   For Antigravity Google AI Pro campaigns (`kind: "antigravity"`), pass `--allow-container-oauth` instead (no OpenRouter key is required for Antigravity-only campaigns). Each run prints a security warning and prompts for an ephemeral per-run Google OAuth login inside the container tmpfs after `task.setup`, bypassing the OpenRouter gateway (`cost_usd: null`). Review the weaker trust boundary in [security boundaries](docs/security.md#antigravity-google-ai-pro---allow-container-oauth) and use a dedicated benchmark-only Google account; `test1` passed 5/5 live with `gemini-4-hydrogen-low`, while broader tasks and `gentle-ai` inside Antigravity containers remain unverified.
+
+   This command makes real, potentially billable model requests. All Pi/OpenCode main/child model configuration must use the benchmark gateway. The actual OpenRouter key stays on the host; containers get an ephemeral gateway capability. Only local Docker Unix sockets are supported, not remote Docker contexts.
 
 5. Monitor with a second terminal running `dashboard` against the same artifact directory. The dashboard polls live state; it cannot start, stop, or answer runs.
 

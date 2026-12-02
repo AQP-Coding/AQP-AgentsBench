@@ -5,7 +5,7 @@ Keep each image recipe and its dependency manifests in `images/<name>/`. Build f
 | Image directory | Local tag | Contents |
 |---|---|---|
 | [pi-gentle-python](pi-gentle-python/README.md) | `aqp-agentsbench/pi-gentle-python:0.1.0` | Python 3.11, Node 24, Pi, Gentle Shell and its pinned Gentle-ai |
-| [antigravity-gentle-python](antigravity-gentle-python/README.md) | `aqp-agentsbench/antigravity-gentle-python:0.1.0` | Python 3.11, Antigravity CLI (`agy` 1.5.20), and pinned Gentle-ai 5.1.0 (build unverified) |
+| [antigravity-gentle-python](antigravity-gentle-python/README.md) | `aqp-agentsbench/antigravity-gentle-python:0.1.0` | Python 3.11, Antigravity CLI (`agy` 1.5.20), and pinned Gentle-ai 5.1.0 |
 
 ```bash
 docker --host unix:///var/run/docker.sock build --platform linux/amd64 \

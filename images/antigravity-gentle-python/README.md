@@ -24,7 +24,7 @@ Both `agy` and `gentle-ai` are standalone Linux `x86_64` binaries verified by di
 
 Set each task's `image` to `aqp-agentsbench/antigravity-gentle-python:0.1.0`. The same image can run Python evaluation commands; stage hidden tests separately through the evaluation manifest.
 
-**Unverified status:** this Dockerfile, its offline container smoke checks, and live Google AI Pro execution have **not** been verified in Docker yet. Container harness configuration and the host-side Cloud Code proxy (Option A) are still tracked in issue #10, so `ConfigureHarness` currently rejects `antigravity` runs.
+**Verification status:** the local Docker build and two `test1` live runs (`gemini-4-hydrogen-low`, `--allow-container-oauth`, both interactive approval and `--dangerously-skip-permissions`) passed 5/5 (`docker_cp` transport). The standalone `--network none` offline checks below and `gentle-ai` integration in Antigravity containers remain unverified. Running `antigravity` requires explicit `--allow-container-oauth` (ephemeral per-run container login after `task.setup`, bypassing the OpenRouter gateway with `cost_usd: null`); see [security boundaries](../../docs/security.md#antigravity-google-ai-pro---allow-container-oauth).
 
 ## Offline smoke checks
 
