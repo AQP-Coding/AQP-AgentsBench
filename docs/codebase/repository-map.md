@@ -22,7 +22,7 @@
 | Timing, accounting, scoring | `metrics.go`, `scoring.go` |
 | Persistence and change capture | `store.go`, `artifacts.go` |
 | Container runtime and configuration | `docker.go`, `harness.go` |
-| Agent protocols | `adapters.go` (Pi RPC, OpenCode HTTP/SSE) |
+| Agent protocols | `adapters.go` (Pi RPC, OpenCode HTTP/SSE), `adapter_antigravity.go` (Antigravity ACP), `oauth_antigravity.go` (ephemeral container OAuth login and cleanup) |
 | Model proxy | `gateway.go` |
 | Checks and orchestration | `evaluation.go`, `runner.go`, `answers.go` |
 | User surfaces | `cli.go`, `dashboard.go` (+ `dashboard.html`, `dashboard.js`) |
@@ -33,7 +33,7 @@ Tests sit beside each file (`*_test.go`). Docker and gateway integration tests a
 
 ## Placement rules
 
-- Agent-specific protocol code belongs in `adapters.go`; reusable orchestration belongs in `runner.go`.
+- Agent-specific protocol code belongs in `adapters.go` (or sibling `adapter_*.go` files); reusable orchestration belongs in `runner.go`.
 - Anything that handles credentials or isolation must be reflected in [security](../security.md).
 - A new CLI command touches `cli.go`, its tests, and the README.
 - A new benchmark touches only `benchmarks/<task>/` unless the manifest schema changes.

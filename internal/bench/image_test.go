@@ -41,6 +41,81 @@ func TestPythonImageRetainsVerifierToolsWithoutHostEngine(t *testing.T) {
 	}
 }
 
+func imageDirRead(t *testing.T, dir, name string) string {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "images", dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestAntigravityImageRetainsVerifierToolsAndPinnedBinaries(t *testing.T) {
+	dockerfile := imageDirRead(t, "antigravity-gentle-python", "Dockerfile")
+	for _, required := range []string{
+		"FROM python:3.11-slim-bookworm",
+		"sha512sum -c",
+		"sha256sum -c",
+		"/usr/local/bin/agy",
+		"/usr/local/bin/gentle-ai",
+		"GENTLE_AI_NO_SELF_UPDATE=1",
+		"pip install --no-cache-dir -r /tmp/requirements.txt",
+		"USER agent",
+		"ENV HOME=/home/agent",
+		"WORKDIR /workspace",
+		`CMD ["python", "--version"]`,
+	} {
+		if !strings.Contains(dockerfile, required) {
+			t.Errorf("antigravity image missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"COPY . .", "-e '.[dev]'", "| bash", "| sh ", "| sh\n", "install.sh"} {
+		if strings.Contains(dockerfile, forbidden) {
+			t.Errorf("antigravity image contains forbidden pattern %q", forbidden)
+		}
+	}
+	if !strings.Contains(imageDirRead(t, "antigravity-gentle-python", "requirements.txt"), "pytest>=8") {
+		t.Error("missing selected Python verifier dependency")
+	}
+	apt := imageDirRead(t, "antigravity-gentle-python", "apt-packages.txt")
+	for _, pkg := range []string{"ca-certificates", "git", "ripgrep"} {
+		if !strings.Contains(apt, pkg) {
+			t.Errorf("missing OS package %q", pkg)
+		}
+	}
+	patterns := strings.Split(imageDirRead(t, "antigravity-gentle-python", "Dockerfile.dockerignore"), "\n")
+	for _, required := range []string{".git", ".aqp-bench", ".atl", "INIT.md", "**/.env", "**/.aws", "**/.gemini", "**/auth.json", "**/credentials.json", "**/node_modules"} {
+		found := false
+		for _, p := range patterns {
+			if p == required {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing build guard %s", required)
+		}
+	}
+	readme := imageDirRead(t, "antigravity-gentle-python", "README.md")
+	parts := strings.SplitN(readme, "```json\n", 2)
+	if len(parts) != 2 {
+		t.Fatal("missing documented agent configuration")
+	}
+	body := strings.SplitN(parts[1], "\n```", 2)[0]
+	var example struct {
+		Agents []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(body), &example); err != nil {
+		t.Fatal(err)
+	}
+	if len(example.Agents) != 1 || example.Agents[0].Kind != "antigravity" {
+		t.Fatalf("unexpected example: %+v", example)
+	}
+}
+
 func TestPythonImagePreservesPinnedAgentGraphAndBuildGuards(t *testing.T) {
 	var packages, lock map[string]any
 	if err := json.Unmarshal([]byte(imageFixtureRead(t, "package.json")), &packages); err != nil {

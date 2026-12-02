@@ -96,6 +96,69 @@ func TestCampaignRejectsInvalidInputs(t *testing.T) {
 	}
 }
 
+// writeCampaignWith rewrites the shared test campaign with the given agents and models.
+func writeCampaignWith(t *testing.T, agents, models []any) string {
+	t.Helper()
+	path := testCampaign(t)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := Record{}
+	if err := json.Unmarshal(b, &data); err != nil {
+		t.Fatal(err)
+	}
+	data["agents"], data["models"] = agents, models
+	if err := os.WriteFile(path, mustJSON(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCampaignAcceptsAntigravityWithNativeModelIDs(t *testing.T) {
+	path := writeCampaignWith(t, []any{Record{"id": "agy", "kind": "antigravity"}}, []any{"gemini-pro", "gemini-flash"})
+	campaign, err := LoadCampaign(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := ExpandRuns(campaign)
+	if len(runs) != 4 {
+		t.Fatalf("runs=%d", len(runs))
+	}
+	if text(object(runs[0]["agent"])["kind"]) != "antigravity" || text(runs[0]["model"]) != "gemini-pro" {
+		t.Fatal(runs[0])
+	}
+}
+
+func TestCampaignModelAndKindRulesForExistingAgents(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		agents []any
+		models []any
+		want   string
+	}{
+		{"pi rejects native model id", []any{Record{"id": "pi", "kind": "pi"}}, []any{"gemini-pro"}, "Use OpenRouter model IDs in provider/model form"},
+		{"opencode rejects native model id", []any{Record{"id": "oc", "kind": "opencode"}}, []any{"gemini-pro"}, "Use OpenRouter model IDs in provider/model form"},
+		{"mixed agents reject native model id", []any{Record{"id": "pi", "kind": "pi"}, Record{"id": "agy", "kind": "antigravity"}}, []any{"gemini-pro"}, "Use OpenRouter model IDs in provider/model form"},
+		{"mixed agents keep provider/model", []any{Record{"id": "pi", "kind": "pi"}, Record{"id": "agy", "kind": "antigravity"}}, []any{"vendor/a"}, ""},
+		{"unknown kind stays rejected", []any{Record{"id": "x", "kind": "claude"}}, []any{"vendor/a"}, "Supported live agents: pi, opencode, antigravity"},
+		{"antigravity still rejects duplicate models", []any{Record{"id": "agy", "kind": "antigravity"}}, []any{"gemini-pro", "gemini-pro"}, "Duplicate models"},
+		{"antigravity still rejects empty model", []any{Record{"id": "agy", "kind": "antigravity"}}, []any{""}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadCampaign(writeCampaignWith(t, tt.agents, tt.models))
+			switch {
+			case tt.want == "" && tt.name != "antigravity still rejects empty model" && err != nil:
+				t.Fatal(err)
+			case tt.name == "antigravity still rejects empty model" && err == nil:
+				t.Fatal("accepted empty model")
+			case tt.want != "" && (err == nil || err.Error() != tt.want):
+				t.Fatalf("err=%v want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestWeightedScoringAndUnknownUsage(t *testing.T) {
 	scored, err := ScoreTests([]Record{{"id": "a", "score": 2}, {"id": "b", "score": 8}}, []Record{{"id": "a", "status": "passed"}, {"id": "b", "status": "failed"}})
 	if err != nil {

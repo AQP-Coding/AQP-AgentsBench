@@ -25,6 +25,7 @@ type cliArgs struct {
 	command, artifacts, manifest, runID, requestID, reply string
 	apiKeyEnv                                             string
 	port                                                  int
+	allowContainerOAuth                                   bool
 }
 
 type cliParseError struct {
@@ -43,7 +44,7 @@ func commandUsage(command string) string {
 	case "validate":
 		return "aqp-bench validate [-h] manifest"
 	case "run":
-		return "aqp-bench run [-h] [--api-key-env API_KEY_ENV] manifest"
+		return "aqp-bench run [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] manifest"
 	case "show":
 		return "aqp-bench show [-h] run_id"
 	case "stop":
@@ -53,7 +54,7 @@ func commandUsage(command string) string {
 	case "answer":
 		return "aqp-bench answer [-h] run_id request_id reply"
 	case "rerun":
-		return "aqp-bench rerun [-h] [--api-key-env API_KEY_ENV] run_id"
+		return "aqp-bench rerun [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] run_id"
 	case "dashboard":
 		return "aqp-bench dashboard [-h] [--port PORT]"
 	default:
@@ -89,7 +90,7 @@ func commandHelp(command string) string {
 	case "validate":
 		return common + "Validate a campaign without model calls or Docker\n\npositional arguments:\n  manifest\n\noptions:\n" + options
 	case "run":
-		return common + "Run a campaign; requires prepared Docker images and an explicit API key\n\npositional arguments:\n  manifest\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n                        Explicit environment variable containing the provider key\n"
+		return common + "Run a campaign; requires prepared Docker images and an explicit API key (or --allow-container-oauth for Antigravity)\n\npositional arguments:\n  manifest\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n                        Explicit environment variable containing the provider key\n  --allow-container-oauth\n                        Opt in to ephemeral per-run Google OAuth login inside Antigravity containers (exposes offline cloud-platform token in container tmpfs; see docs/security.md)\n"
 	case "demo":
 		return common + "Offline simulation: mock provider and trusted local execution, no Docker or paid calls\n\noptions:\n" + options
 	case "list":
@@ -101,9 +102,9 @@ func commandHelp(command string) string {
 	case "questions":
 		return common + "Show pending human requests and complete choice metadata\n\noptions:\n" + options + "  --run-id RUN_ID\n"
 	case "answer":
-		return common + "Submit one human reply; structured question replies use JSON\n\npositional arguments:\n  run_id\n  request_id\n  reply                 Text, yes/no for confirmation, JSON string[][] for OpenCode questions, or null to cancel\n\noptions:\n" + options
+		return common + "Submit one human reply; structured question replies use JSON\n\npositional arguments:\n  run_id\n  request_id\n  reply                 Text, yes/no for confirmation, JSON string[][] for OpenCode questions, optionId for Antigravity permissions, or null to cancel\n\noptions:\n" + options
 	case "rerun":
-		return common + "Explicitly rerun a retained definition as a new linked run\n\npositional arguments:\n  run_id\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n"
+		return common + "Explicitly rerun a retained definition as a new linked run\n\npositional arguments:\n  run_id\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n  --allow-container-oauth\n                        Opt in to ephemeral per-run Google OAuth login inside Antigravity containers\n"
 	case "dashboard":
 		return common + "Serve loopback-only live monitoring; no mutation controls\n\noptions:\n" + options + "  --port PORT\n"
 	default:
@@ -205,18 +206,29 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 			continue
 		}
 		if !optionsEnded && strings.HasPrefix(token, "-") && !cliNegativeNumber.MatchString(token) {
-			var option string
+			var allowed []string
 			switch parsed.command {
 			case "run", "rerun":
-				option = "--api-key-env"
+				allowed = []string{"--api-key-env", "--allow-container-oauth"}
 			case "questions":
-				option = "--run-id"
+				allowed = []string{"--run-id"}
 			case "dashboard":
-				option = "--port"
+				allowed = []string{"--port"}
 			}
-			token = canonicalCLIOption(token, option)
+			token = canonicalCLIOption(token, allowed...)
 			remaining[i] = token
-			if option == "" || token != option && !strings.HasPrefix(token, option+"=") {
+			if (parsed.command == "run" || parsed.command == "rerun") && token == "--allow-container-oauth" {
+				parsed.allowContainerOAuth = true
+				continue
+			}
+			option := ""
+			for _, name := range allowed {
+				if name != "--allow-container-oauth" && (token == name || strings.HasPrefix(token, name+"=")) {
+					option = name
+					break
+				}
+			}
+			if option == "" {
 				return parsed, "", &cliParseError{usage: commandUsage(parsed.command), program: cliProgram + " " + parsed.command, message: "unrecognized arguments: " + token}
 			}
 			value, err := optionValue(remaining, &i, option)
@@ -337,16 +349,28 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if loadErr != nil {
 			return writeError(loadErr)
 		}
-		key, keyErr := selectedAPIKey(parsed.apiKeyEnv)
-		if keyErr != nil {
-			return writeError(keyErr)
+		if campaignNeedsContainerOAuth(campaign) && !parsed.allowContainerOAuth {
+			return writeError(errors.New(antigravityOAuthOptInError))
+		}
+		var key string
+		if campaignNeedsGatewayKey(campaign) {
+			var keyErr error
+			key, keyErr = selectedAPIKey(parsed.apiKeyEnv)
+			if keyErr != nil {
+				return writeError(keyErr)
+			}
 		}
 		store, storeErr := NewStore(parsed.artifacts)
 		if storeErr != nil {
 			return writeError(storeErr)
 		}
 		defer store.Close()
-		results, runErr := RunCampaign(ctx, campaign, store, RunOptions{APIKey: key, Notify: func(message string) { fmt.Fprintln(stderr, message) }})
+		results, runErr := RunCampaign(ctx, campaign, store, RunOptions{
+			APIKey:              key,
+			AllowContainerOAuth: parsed.allowContainerOAuth,
+			OAuthInput:          os.Stdin,
+			Notify:              func(message string) { fmt.Fprintln(stderr, message) },
+		})
 		if runErr != nil {
 			return writeError(runErr)
 		}
@@ -536,17 +560,24 @@ func cliAnswer(store *Store, args cliArgs, stdout, stderr io.Writer) int {
 }
 
 func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io.Writer) int {
-	key, err := selectedAPIKey(args.apiKeyEnv)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
-	}
 	old, err := store.Get(args.runID)
 	if err != nil {
+		if !args.allowContainerOAuth {
+			if _, keyErr := selectedAPIKey(args.apiKeyEnv); keyErr != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", keyErr)
+				return 2
+			}
+		}
 		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
 		return 2
 	}
 	if old["simulation"] == true {
+		if !args.allowContainerOAuth {
+			if _, keyErr := selectedAPIKey(args.apiKeyEnv); keyErr != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", keyErr)
+				return 2
+			}
+		}
 		fmt.Fprintln(stderr, "Error: Use demo for offline simulation; rerun is for live definitions")
 		return 2
 	}
@@ -568,7 +599,24 @@ func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io
 	campaign := Record{"version": 1, "tasks": []any{definition["task"]}, "agents": []any{definition["agent"]},
 		"models": []any{definition["model"]}, "harnesses": []any{definition["harness"]}, "trials": 1,
 		"concurrency": 1, "limits": definition["limits"]}
-	results, err := RunCampaign(ctx, campaign, store, RunOptions{APIKey: key, Notify: func(message string) { fmt.Fprintln(stderr, message) }})
+	if campaignNeedsContainerOAuth(campaign) && !args.allowContainerOAuth {
+		fmt.Fprintf(stderr, "Error: %s\n", antigravityOAuthOptInError)
+		return 2
+	}
+	var key string
+	if campaignNeedsGatewayKey(campaign) {
+		key, err = selectedAPIKey(args.apiKeyEnv)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 2
+		}
+	}
+	results, err := RunCampaign(ctx, campaign, store, RunOptions{
+		APIKey:              key,
+		AllowContainerOAuth: args.allowContainerOAuth,
+		OAuthInput:          os.Stdin,
+		Notify:              func(message string) { fmt.Fprintln(stderr, message) },
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
 		if errors.Is(ctx.Err(), context.Canceled) {

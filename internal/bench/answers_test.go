@@ -47,3 +47,27 @@ func TestRedactNestedKnownSecrets(t *testing.T) {
 		t.Fatal("redaction mutated source")
 	}
 }
+
+func TestHumanAnswerCoercionAntigravityPermissions(t *testing.T) {
+	meta := Record{
+		"method": "session/request_permission",
+		"options": []any{
+			Record{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+			Record{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+		},
+	}
+	for _, valid := range []struct {
+		in   string
+		want any
+	}{{"allow", "allow"}, {"deny", "deny"}, {"null", nil}} {
+		got, err := CoerceAnswer(valid.in, meta)
+		if err != nil || got != valid.want {
+			t.Errorf("%q got %v, %v", valid.in, got, err)
+		}
+	}
+	for _, invalid := range []string{"maybe", "Allow", ""} {
+		if _, err := CoerceAnswer(invalid, meta); err == nil {
+			t.Errorf("accepted invalid ACP option %q", invalid)
+		}
+	}
+}

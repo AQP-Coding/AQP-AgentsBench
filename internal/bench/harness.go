@@ -14,6 +14,7 @@ var (
 	harnessSecretNames = map[string]bool{
 		"auth.json": true, ".env": true, "credentials": true,
 		"credentials.json": true, "id_rsa": true, "id_ed25519": true,
+		"plugin-secrets.json": true, "oauth_creds.json": true,
 	}
 	harnessSecretKeys = map[string]bool{
 		"apikey": true, "api_key": true, "token": true, "password": true,
@@ -250,10 +251,39 @@ func validateHarnessModels(value any, model string) error {
 }
 
 // ConfigureHarness adds the mandatory gateway provider while keeping the
-// credential itself only in the returned environment map.
+// credential itself only in the returned environment map. For antigravity
+// (gateway-bypassed container OAuth), it rejects pre-staged credential files
+// and returns an isolated HOME environment with no gateway token.
 func ConfigureHarness(home, kind, model, gatewayURL, token string) (map[string]string, error) {
-	if kind != "pi" && kind != "opencode" {
+	if kind != "pi" && kind != "opencode" && kind != "antigravity" {
 		return nil, fmt.Errorf("Unsupported agent kind: %s", kind)
+	}
+	for _, conflict := range []string{
+		filepath.Join(home, ".config", "opencode", "opencode.jsonc"),
+		filepath.Join(home, ".local", "share", "opencode", "auth.json"),
+		filepath.Join(home, ".pi", "agent", "auth.json"),
+		filepath.Join(home, ".config", "antigravity", "plugin-secrets.json"),
+		filepath.Join(home, ".gemini", "oauth_creds.json"),
+	} {
+		if _, err := os.Lstat(conflict); err == nil {
+			return nil, fmt.Errorf("Remove incompatible credential/JSONC configuration from selected harness")
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	if kind == "antigravity" {
+		settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+		if err := checkConfigAncestors(settingsPath); err != nil {
+			return nil, err
+		}
+		existing, err := readConfig(settingsPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateHarnessModels(existing, model); err != nil {
+			return nil, err
+		}
+		return map[string]string{"HOME": "/home/agent"}, nil
 	}
 	if err := validateGatewayURL(gatewayURL); err != nil {
 		return nil, err
@@ -284,17 +314,6 @@ func ConfigureHarness(home, kind, model, gatewayURL, token string) (map[string]s
 		env["XDG_DATA_HOME"] = "/home/agent/.local/share"
 		env["OPENCODE_CONFIG"] = "/home/agent/.config/opencode/opencode.json"
 		env["OPENCODE_DISABLE_AUTOUPDATE"] = "true"
-	}
-	for _, conflict := range []string{
-		filepath.Join(home, ".config", "opencode", "opencode.jsonc"),
-		filepath.Join(home, ".local", "share", "opencode", "auth.json"),
-		filepath.Join(home, ".pi", "agent", "auth.json"),
-	} {
-		if _, err := os.Lstat(conflict); err == nil {
-			return nil, fmt.Errorf("Remove incompatible credential/JSONC configuration from selected harness")
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
 	}
 	if err := checkConfigAncestors(filename); err != nil {
 		return nil, err
@@ -391,10 +410,14 @@ func ValidateWorkspace(workspace, kind, model string) error {
 	root := filepath.Clean(workspace)
 	var candidates []string
 	configDirectory := ".pi"
-	if kind == "opencode" {
+	switch kind {
+	case "opencode":
 		candidates = []string{filepath.Join(root, "opencode.json"), filepath.Join(root, "opencode.jsonc")}
 		configDirectory = ".opencode"
-	} else {
+	case "antigravity":
+		candidates = []string{filepath.Join(root, ".gemini", "antigravity-cli", "settings.json")}
+		configDirectory = ".gemini"
+	default:
 		candidates = []string{filepath.Join(root, ".pi", "settings.json"), filepath.Join(root, ".pi", "models.json")}
 	}
 	directory := filepath.Join(root, configDirectory)

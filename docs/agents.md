@@ -1,8 +1,12 @@
 # Agent and container integration
 
-The adapters implement Pi JSONL RPC and OpenCode v1.2 HTTP APIs. Deterministic
-fixtures prove the local protocol behavior; **a real Docker/agent/model run has
-not been verified**. The offline demo is not agent-compatibility evidence.
+The adapters implement Pi JSONL RPC, OpenCode v1.2 HTTP, and Antigravity ACP
+(`agy acp`) APIs. Deterministic fixtures prove local protocol behavior. Real
+Pi/OpenCode Docker/agent/model runs remain unverified; Antigravity (`agy 1.5.20`,
+`gemini-4-hydrogen-low` via `--allow-container-oauth`) has a verified `test1`
+live container run (5/5), while `gentle-ai` inside Antigravity containers and
+broader scenarios remain unverified. The offline demo is not agent-compatibility
+evidence.
 
 ## Prepare an image
 
@@ -46,7 +50,7 @@ directory metadata.
 The normal bind path remains unchanged. Snapshots are placed under the selected
 artifact directory. `Exec(ctx, container, argv, timeout)` returns an `ExecResult` so
 the caller checks its exit code and error. `Spawn(ctx, container, argv, captureStderr)` returns a `Process` with binary stdin/stdout
-pipes; Pi may opt into a bounded stderr pipe, which is drained concurrently and
+pipes; Pi and Antigravity opt into a bounded stderr pipe, which is drained concurrently and
 retained up to 64 KiB in startup/EOF diagnostics.
 Before each evaluator test, required files are checked inside the container; missing
 or unreadable mounts are reported as evaluator infrastructure errors, not test failures.
@@ -116,6 +120,30 @@ Question replies are `string[][]`, one string-list per question, or `None` to
 reject; see the [question route](https://raw.githubusercontent.com/anomalyco/opencode/v1.2.27/packages/opencode/src/server/routes/question.ts)
 and [generated types](https://raw.githubusercontent.com/anomalyco/opencode/v1.2.27/packages/sdk/js/src/v2/gen/types.gen.ts).
 
+Antigravity starts with `agy acp --disable-telemetry --dangerously-skip-permissions`
+and speaks newline-delimited JSON-RPC 2.0 over stdio (`protocolVersion: 1`, declaring
+no client filesystem or terminal capabilities). It runs `initialize`, `session/new` (`cwd: "/workspace"`),
+`session/set_config_option` (`configId: "model"`, plus `configId: "thought_level"`
+when given a suffixed `agy models` ID like `gemini-4-carbon-low`, both confirmed in
+returned `configOptions`; selection errors list the account's available models from
+`session/new`), `session/prompt` (requiring `stopReason: "end_turn"` and emitting
+any `usage` block as an `agent_usage` event), and a bounded best-effort ACP `logout`
+before exit. If a permission request (`session/request_permission`) is still sent,
+it passes complete metadata to the human callback; replies must match an offered
+`optionId` (validated by both `CoerceAnswer` and the adapter), or JSON `null` to
+cancel. Other agent-to-client requests are rejected with JSON-RPC `-32601`. Handshake,
+model selection, prompt completion, permission requests, `logout`, and turn usage
+shapes were observed on local `agy 1.5.20`, and two live `test1` container runs with
+`gemini-4-hydrogen-low` (`--allow-container-oauth`) completed 5/5 (one interactive
+`allow` run and one unattended `--dangerously-skip-permissions` run);
+`agent_message_chunk` streaming, `gentle-ai` in Antigravity containers, and
+cancellation/subagent behavior remain unverified. Container runs
+require explicit `--allow-container-oauth` opt-in, run `task.setup` before per-run
+ephemeral `agy acp --login --disable-telemetry`, wipe `/home/agent/.config/antigravity`
+and `/home/agent/.gemini` before container teardown, and bypass the OpenRouter
+gateway (`cost_usd: null`, `usage_source: "agent_reported"`). See
+[security boundaries](security.md#antigravity-google-ai-pro---allow-container-oauth).
+
 Human callbacks run separately from readers; stop remains observable while a
 callback waits. The CLI owns counting submitted replies. Cancellation stops the
 container, not just the local `docker exec` client. A blocked host callback cannot
@@ -149,7 +177,7 @@ subagent accounting.
 ## Local checks
 
 ```bash
-go test ./internal/bench -run '^(TestPi|TestOpenCode|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
+go test ./internal/bench -run '^(TestPi|TestOpenCode|TestAntigravity|TestDefaultAdapterFactoryKinds|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
 go test -race ./internal/bench
 AQP_DOCKER_INTEGRATION=1 go test ./internal/bench -run '^TestDockerIntegration' -count=1
 ```

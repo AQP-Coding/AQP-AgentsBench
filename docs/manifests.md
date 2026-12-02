@@ -1,6 +1,6 @@
 # Campaign manifests
 
-Version 1 campaigns are JSON, resolved relative to the manifest file. Validation rejects unknown keys, invalid scores, duplicate IDs, and unsafe destination paths before creating workspaces. Models use OpenRouter `provider/model` identifiers. Every matrix combination gets its own workspace and trial number.
+Version 1 campaigns are JSON, resolved relative to the manifest file. Validation rejects unknown keys, invalid scores, duplicate IDs, and unsafe destination paths before creating workspaces. Models use OpenRouter `provider/model` identifiers. The one exception is a campaign whose agents are **all** `kind: "antigravity"`: its models are Antigravity model names and need no `/`. Mixing `antigravity` with `pi` or `opencode` agents keeps the `provider/model` requirement for every model. Running `antigravity` requires explicit `--allow-container-oauth` and bypasses the OpenRouter gateway (`cost_usd: null`, `limits.cost_usd` not enforced); see [security boundaries](security.md#antigravity-google-ai-pro---allow-container-oauth). Every matrix combination gets its own workspace and trial number.
 
 ```json
 {
