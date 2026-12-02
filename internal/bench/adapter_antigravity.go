@@ -20,8 +20,9 @@ var errAgyStopped = errors.New("Antigravity run stopped")
 // AntigravityAdapter drives one prompt through `agy acp`, the Agent Client
 // Protocol JSON-RPC server of the Antigravity CLI, over process stdio. Prompt
 // acceptance is not completion: the turn ends only with the session/prompt
-// response. Message chunk streaming follows the public ACP specification and is
-// unverified against a live agy; the other payloads were observed on agy 1.5.20.
+// response. By default it passes --disable-telemetry and
+// --dangerously-skip-permissions for unattended container benchmarks while
+// retaining session/request_permission handling if a dialog still arrives.
 type AntigravityAdapter struct {
 	runtime   Runtime
 	container string
@@ -47,7 +48,7 @@ func NewAntigravityAdapter(runtime Runtime, container string, command []string) 
 // system, terminal) are rejected because Run declares no such capability.
 func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEvent EventHandler, ask AskHandler) (runErr error) {
 	ctx = adapterContext(ctx)
-	argv := append(append([]string(nil), a.command...), "acp")
+	argv := append(append([]string(nil), a.command...), "acp", "--disable-telemetry", "--dangerously-skip-permissions")
 	process, err := a.runtime.Spawn(ctx, a.container, argv, true)
 	if err != nil {
 		return fmt.Errorf("start Antigravity ACP process: %w", err)
@@ -74,6 +75,7 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
+		defer close(readRecords)
 		scanner := bufio.NewScanner(stdout)
 		scanner.Buffer(make([]byte, 4096), adapterAgyRecordLimit)
 		for scanner.Scan() {
@@ -120,7 +122,7 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 	send := func(record Record) error { return adapterWriteJSONL(writeMu, stdin, record) }
 	dialogs := newAdapterDialogs(runCtx, ask, onEvent)
 	nextID := 0
-	call := func(method string, params Record) (Record, error) {
+	callWithCtx := func(callCtx context.Context, method string, params Record) (Record, error) {
 		nextID++
 		id := nextID
 		if err := send(Record{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
@@ -131,11 +133,14 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 				return nil, err
 			}
 			select {
-			case <-runCtx.Done():
+			case <-callCtx.Done():
 				return nil, errAgyStopped
 			case err := <-dialogs.errors:
 				return nil, err
-			case output := <-readRecords:
+			case output, ok := <-readRecords:
+				if !ok {
+					return nil, errors.New("Antigravity ACP stdout closed before reply")
+				}
 				if output.eof {
 					code, _ := adapterExitBeforeSettled(waitDone)
 					select {
@@ -166,6 +171,7 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 			}
 		}
 	}
+	call := func(method string, params Record) (Record, error) { return callWithCtx(runCtx, method, params) }
 	rpcFailure := func(what string, response Record) error {
 		if failure := object(response["error"]); failure != nil {
 			return fmt.Errorf("Antigravity %s: %s", what, defaultText(failure, "message", "unknown error"))
@@ -181,30 +187,56 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 		if err := rpcFailure("initialize failed", response); err != nil {
 			return err
 		}
+		// Best-effort ACP logout clears the ephemeral container OAuth session as
+		// soon as the turn finishes, bounded so a dead or silent server cannot hang teardown.
+		defer func() {
+			if runCtx.Err() != nil {
+				return
+			}
+			select {
+			case <-readerDone:
+				return
+			default:
+			}
+			logoutCtx, logoutCancel := context.WithTimeout(runCtx, 2*time.Second)
+			defer logoutCancel()
+			_, _ = callWithCtx(logoutCtx, "logout", Record{})
+		}()
 		if response, err = call("session/new", Record{"cwd": "/workspace", "mcpServers": []any{}}); err != nil {
 			return err
 		}
 		if err := rpcFailure("session/new failed", response); err != nil {
 			return err
 		}
-		sessionID := text(object(response["result"])["sessionId"])
+		sessionResult := object(response["result"])
+		sessionID := text(sessionResult["sessionId"])
 		if sessionID == "" {
 			return errors.New("Antigravity session/new did not return a sessionId")
 		}
-		if response, err = call("session/set_config_option", Record{"sessionId": sessionID, "configId": "model", "value": model}); err != nil {
+		baseModel, thoughtLevel, availableModels := resolveAntigravityModelSelection(sessionResult, model)
+		modelSuffix := ""
+		if len(availableModels) > 0 {
+			modelSuffix = " (available models: " + strings.Join(availableModels, ", ") + ")"
+		}
+		if response, err = call("session/set_config_option", Record{"sessionId": sessionID, "configId": "model", "value": baseModel}); err != nil {
 			return err
 		}
 		if err := rpcFailure("model selection failed", response); err != nil {
-			return err
+			return fmt.Errorf("%w%s", err, modelSuffix)
 		}
-		selected := false
-		for _, option := range array(object(response["result"])["configOptions"]) {
-			if item := object(option); item["id"] == "model" && item["currentValue"] == model {
-				selected = true
+		if !adapterConfirmConfigOption(object(response["result"]), "model", baseModel) {
+			return fmt.Errorf("Antigravity did not select model %q%s", model, modelSuffix)
+		}
+		if thoughtLevel != "" {
+			if response, err = call("session/set_config_option", Record{"sessionId": sessionID, "configId": "thought_level", "value": thoughtLevel}); err != nil {
+				return err
 			}
-		}
-		if !selected {
-			return fmt.Errorf("Antigravity did not select model %q", model)
+			if err := rpcFailure("thought level selection failed", response); err != nil {
+				return fmt.Errorf("%w%s", err, modelSuffix)
+			}
+			if !adapterConfirmConfigOption(object(response["result"]), "thought_level", thoughtLevel) {
+				return fmt.Errorf("Antigravity did not select thought_level %q for model %q", thoughtLevel, model)
+			}
 		}
 		if response, err = call("session/prompt", Record{"sessionId": sessionID, "prompt": []any{Record{"type": "text", "text": prompt}}}); err != nil {
 			return err
@@ -212,7 +244,11 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 		if err := rpcFailure("prompt failed", response); err != nil {
 			return err
 		}
-		if reason := text(object(response["result"])["stopReason"]); reason != "end_turn" {
+		result := object(response["result"])
+		if usage := object(result["usage"]); len(usage) > 0 {
+			adapterEmit(onEvent, "agent_usage", "main", "", adapterAntigravityUsage(usage))
+		}
+		if reason := text(result["stopReason"]); reason != "end_turn" {
 			return fmt.Errorf("Antigravity stopped the turn: %s", defaultText(Record{"reason": reason}, "reason", "unknown"))
 		}
 		return dialogs.wait()
@@ -221,6 +257,87 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 		return err
 	}
 	return nil
+}
+
+// resolveAntigravityModelSelection maps either a base model value (from
+// configOptions) or a combined `agy models` ID (`<base>-<thought_level>`) into
+// session/set_config_option values, and returns the account's available models
+// for actionable diagnostics when selection fails.
+func resolveAntigravityModelSelection(sessionResult Record, requested string) (string, string, []string) {
+	baseModels := map[string]bool{}
+	var baseOrder []string
+	thoughtLevels := map[string]bool{}
+	for _, option := range array(sessionResult["configOptions"]) {
+		item := object(option)
+		switch text(item["id"]) {
+		case "model":
+			for _, opt := range array(item["options"]) {
+				if v := text(object(opt)["value"]); v != "" {
+					baseModels[v] = true
+					baseOrder = append(baseOrder, v)
+				}
+			}
+		case "thought_level":
+			for _, opt := range array(item["options"]) {
+				if v := text(object(opt)["value"]); v != "" {
+					thoughtLevels[v] = true
+				}
+			}
+		}
+	}
+	var available []string
+	availableSet := map[string]bool{}
+	for _, entry := range array(object(sessionResult["models"])["availableModels"]) {
+		if id := text(object(entry)["modelId"]); id != "" {
+			available = append(available, id)
+			availableSet[id] = true
+		}
+	}
+	if len(available) == 0 {
+		available = baseOrder
+	}
+	if baseModels[requested] {
+		return requested, "", available
+	}
+	if idx := strings.LastIndex(requested, "-"); idx > 0 {
+		prefix, suffix := requested[:idx], requested[idx+1:]
+		if baseModels[prefix] && thoughtLevels[suffix] && (len(availableSet) == 0 || availableSet[requested]) {
+			return prefix, suffix, available
+		}
+	}
+	return requested, "", available
+}
+
+func adapterConfirmConfigOption(result Record, id, want string) bool {
+	for _, option := range array(result["configOptions"]) {
+		if item := object(option); item["id"] == id && item["currentValue"] == want {
+			return true
+		}
+	}
+	return false
+}
+
+// adapterAntigravityUsage translates ACP session/prompt usage into normalized
+// agent-reported token metrics with cost_usd kept nil (gateway bypassed).
+func adapterAntigravityUsage(usage Record) Record {
+	out := Record{
+		"cost_usd":         nil,
+		"usage_source":     "agent_reported",
+		"gateway_bypassed": true,
+	}
+	for dst, src := range map[string]string{
+		"input_tokens":        "inputTokens",
+		"output_tokens":       "outputTokens",
+		"cached_read_tokens":  "cachedReadTokens",
+		"cached_write_tokens": "cachedWriteTokens",
+		"thought_tokens":      "thoughtTokens",
+		"total_tokens":        "totalTokens",
+	} {
+		if numeric(usage[src]) && number(usage[src]) >= 0 {
+			out[dst] = number(usage[src])
+		}
+	}
+	return out
 }
 
 // handleRequestOrNotification maps one agent-initiated ACP record. Only
