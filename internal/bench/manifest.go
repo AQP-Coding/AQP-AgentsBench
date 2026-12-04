@@ -169,9 +169,31 @@ func setDefault(r Record, key string, value any) {
 // paths relative to the manifest, and supplies defaults for omitted optional fields.
 // It does not start Docker, open the artifact store, or make model requests.
 func LoadCampaign(filename string) (Record, error) {
-	filename, err := filepath.Abs(filename)
+	absolute, err := filepath.Abs(filename)
 	if err != nil {
 		return nil, err
+	}
+	return LoadCampaignWithBaseDir(absolute, filepath.Dir(absolute))
+}
+
+// LoadCampaignWithBaseDir reads and validates a manifest like LoadCampaign, but
+// resolves every relative input path (harness files, local repository sources,
+// attachments, and evaluation files) against baseDir instead of the manifest's
+// directory. An empty baseDir falls back to the manifest directory, preserving
+// LoadCampaign behavior. A provided baseDir never causes the manifest bytes to be
+// modified; it only controls how relative inputs are resolved.
+func LoadCampaignWithBaseDir(manifestPath, baseDir string) (Record, error) {
+	filename, err := filepath.Abs(manifestPath)
+	if err != nil {
+		return nil, err
+	}
+	if baseDir == "" {
+		baseDir = filepath.Dir(filename)
+	} else {
+		baseDir, err = filepath.Abs(baseDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 	b, err := os.ReadFile(filename)
 	if err != nil {
@@ -256,7 +278,7 @@ func LoadCampaign(filename string) (Record, error) {
 			return nil, fmt.Errorf("Harness mode must be explicit or inherit")
 		}
 		setDefault(harness, "files", []any{})
-		if err = checkFiles(harness["files"], filepath.Dir(filename)); err != nil {
+		if err = checkFiles(harness["files"], baseDir); err != nil {
 			return nil, err
 		}
 	}
@@ -302,7 +324,7 @@ func LoadCampaign(filename string) (Record, error) {
 				}
 			} else {
 				if !filepath.IsAbs(source) {
-					source = filepath.Join(filepath.Dir(filename), source)
+					source = filepath.Join(baseDir, source)
 				}
 				source, _ = filepath.Abs(source)
 				info, e := os.Stat(source)
@@ -313,7 +335,7 @@ func LoadCampaign(filename string) (Record, error) {
 			}
 		}
 		setDefault(task, "attachments", []any{})
-		if err = checkFiles(task["attachments"], filepath.Dir(filename)); err != nil {
+		if err = checkFiles(task["attachments"], baseDir); err != nil {
 			return nil, err
 		}
 		eval := object(task["evaluation"])
@@ -329,7 +351,7 @@ func LoadCampaign(filename string) (Record, error) {
 		if err = checkNumber(eval["timeout_seconds"], "evaluation timeout", false, true); err != nil {
 			return nil, err
 		}
-		if err = checkFiles(eval["files"], filepath.Dir(filename)); err != nil {
+		if err = checkFiles(eval["files"], baseDir); err != nil {
 			return nil, err
 		}
 		if err = checkItems(eval["tests"], "tests"); err != nil {

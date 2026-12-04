@@ -48,7 +48,7 @@ For an installed CLI, use `go install ./cmd/aqp-bench`, add your Go binary direc
 
    This command makes real, potentially billable model requests. All Pi/OpenCode main/child model configuration must use the benchmark gateway. The actual OpenRouter key stays on the host; containers get an ephemeral gateway capability. Only local Docker Unix sockets are supported, not remote Docker contexts.
 
-5. Monitor with a second terminal running `dashboard` against the same artifact directory. The dashboard polls live state; it cannot start, stop, or answer runs. A read-only `/api/catalog` endpoint lists discovered campaigns and available models without exposing server paths.
+5. Monitor with a second terminal running `dashboard` against the same artifact directory. The dashboard polls live state and, by default, still cannot start, stop, or answer runs. Execution is opt-in via `aqp-bench dashboard --enable-launch`, which adds a CSRF-protected `POST /api/launch` and bounded server-owned background jobs; without the flag the dashboard remains read-only. A read-only `/api/catalog` endpoint lists discovered campaigns and available models without exposing server paths.
 
 ## Human input and stopping
 
