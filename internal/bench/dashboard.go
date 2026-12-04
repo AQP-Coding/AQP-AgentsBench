@@ -22,13 +22,30 @@ var dashboardScript string
 // and close it when monitoring ends; the zero value is not a running server.
 type Dashboard struct {
 	// URL is the bound loopback endpoint, including an assigned ephemeral port.
-	URL    string
-	server *http.Server
+	URL            string
+	server         *http.Server
+	benchmarksRoot string
+	catalog        *modelCatalog
 }
 
-// NewDashboard starts a GET-only server bound to 127.0.0.1 and validates loopback
-// Host headers. Port zero selects an ephemeral port; the caller owns Close.
+// NewDashboard starts a GET-only server bound to 127.0.0.1 with default catalog
+// options. Port zero selects an ephemeral port; the caller owns Close.
 func NewDashboard(store *Store, port int) (*Dashboard, error) {
+	return NewDashboardWithOptions(store, port, DashboardOptions{})
+}
+
+// NewDashboardWithOptions starts the same read-only server with explicit catalog
+// discovery and model fetcher settings. It never starts runs or accepts mutations.
+func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (*Dashboard, error) {
+	root := options.BenchmarksRoot
+	if root == "" {
+		root = "./benchmarks"
+	}
+	fetcher := options.ModelFetcher
+	if fetcher == nil {
+		fetcher = fetchOpenRouterModels
+	}
+	d := &Dashboard{benchmarksRoot: root, catalog: newModelCatalog(fetcher)}
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		return nil, err
@@ -77,6 +94,19 @@ func NewDashboard(store *Store, port int) (*Dashboard, error) {
 				return
 			}
 			send(w, 200, runs, "application/json")
+		case "/api/catalog":
+			benchmarks, manifestModels, err := discoverCatalog(d.benchmarksRoot)
+			if err != nil {
+				// A missing or unreadable root yields an empty catalog rather than a 500.
+				benchmarks, manifestModels = []CatalogBenchmark{}, []string{}
+			}
+			models, available := d.catalog.Models(r.Context(), manifestModels)
+			send(w, 200, catalogResponse{
+				Benchmarks:            benchmarks,
+				Models:                models,
+				AllowCustomModel:      true,
+				ModelCatalogAvailable: available,
+			}, "application/json")
 		default:
 			if !strings.HasPrefix(path, "/api/runs/") {
 				send(w, 404, Record{"error": "Not found"}, "application/json")
@@ -105,7 +135,8 @@ func NewDashboard(store *Store, port int) (*Dashboard, error) {
 		}
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	d := &Dashboard{URL: fmt.Sprintf("http://%s", address), server: server}
+	d.URL = fmt.Sprintf("http://%s", address)
+	d.server = server
 	go func() { _ = server.Serve(listener) }()
 	return d, nil
 }
