@@ -8,7 +8,7 @@
 - Capabilities are dropped, no-new-privileges is set, and containers run as the invoking UID/GID. This is ordinary Docker isolation, not a virtual machine or a hardened hostile-code research sandbox.
 - Hidden evaluator files are unavailable during agent execution. The agent container is stopped before a separate evaluator sees read-only tests and a fresh read-only workspace snapshot. The agent never writes the host score record directly.
 - The model proxy requires a random per-run capability and forwards only to a fixed upstream. The real provider key is never passed to containers. Known provider keys and gateway tokens are redacted from platform event/error artifacts. Provider prompts/bodies are not logged by the gateway.
-- The dashboard binds to loopback, validates Host, renders text rather than injected HTML, and exposes no mutation routes. Run controls and human responses are CLI-only.
+- The dashboard binds to loopback, validates Host, renders text rather than injected HTML, and exposes no mutation routes by default. Execution is opt-in via `--enable-launch`: `POST /api/launch` requires same-origin CSRF protection and a per-process token, accepts only catalog IDs and a model (never paths, env-var names, commands, or URLs), resolves credentials server-side, and runs bounded background jobs that reject interactive container OAuth. Run controls and human responses remain CLI-only.
 
 ## What is not guaranteed
 
