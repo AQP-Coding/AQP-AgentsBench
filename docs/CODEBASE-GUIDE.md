@@ -64,7 +64,6 @@ Golden rule: **the host engine (Go, `internal/bench`) owns orchestration, accoun
 | [Gateway](gateway.md) | OpenRouter forwarding, accounting, and protocol evidence. |
 | [Security](security.md) | What the platform isolates and what it does not. |
 | [Contracts](contracts.md) | Internal Go engine boundaries between units. |
-| [Catalog discovery](../internal/bench/catalog.go) | Server-side benchmark and model discovery for the read-only dashboard catalog. |
 | [Images](../images/README.md) | Building local agent task images. |
 | [CONTRIBUTING](../CONTRIBUTING.md) / [AI policy](../AI_POLICY.md) | Workflow and contribution rules. |
 

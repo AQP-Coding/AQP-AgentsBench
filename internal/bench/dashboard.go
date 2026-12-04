@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -26,10 +25,7 @@ type Dashboard struct {
 	URL            string
 	server         *http.Server
 	benchmarksRoot string
-	modelFetcher   func(context.Context) ([]string, error)
-	mu             sync.Mutex
-	cachedModels   []string
-	catalogFetched time.Time
+	catalog        *modelCatalog
 }
 
 // NewDashboard starts a GET-only server bound to 127.0.0.1 with default catalog
@@ -49,7 +45,7 @@ func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (
 	if fetcher == nil {
 		fetcher = fetchOpenRouterModels
 	}
-	d := &Dashboard{benchmarksRoot: root, modelFetcher: fetcher}
+	d := &Dashboard{benchmarksRoot: root, catalog: newModelCatalog(fetcher)}
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		return nil, err
@@ -99,12 +95,16 @@ func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (
 			}
 			send(w, 200, runs, "application/json")
 		case "/api/catalog":
-			benchmarks, manifestModels, _ := discoverCatalog(d.benchmarksRoot)
-			models, available := d.catalogModels(r.Context(), manifestModels)
+			benchmarks, manifestModels, err := discoverCatalog(d.benchmarksRoot)
+			if err != nil {
+				// A missing or unreadable root yields an empty catalog rather than a 500.
+				benchmarks, manifestModels = []CatalogBenchmark{}, []string{}
+			}
+			models, available := d.catalog.Models(r.Context(), manifestModels)
 			send(w, 200, catalogResponse{
 				Benchmarks:            benchmarks,
 				Models:                models,
-				Other:                 true,
+				AllowCustomModel:      true,
 				ModelCatalogAvailable: available,
 			}, "application/json")
 		default:
@@ -139,34 +139,6 @@ func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (
 	d.server = server
 	go func() { _ = server.Serve(listener) }()
 	return d, nil
-}
-
-// catalogModels merges manifest models with a cached upstream result. Fetch
-// failures fall back to manifest models without exposing upstream error text.
-func (d *Dashboard) catalogModels(ctx context.Context, manifestModels []string) ([]string, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	merge := func(groups ...[]string) []string {
-		values := map[string]bool{}
-		for _, group := range groups {
-			for _, model := range group {
-				if model != "" {
-					values[model] = true
-				}
-			}
-		}
-		return sortedKeys(values)
-	}
-	if !d.catalogFetched.IsZero() && time.Since(d.catalogFetched) < catalogCacheTTL {
-		return merge(manifestModels, d.cachedModels), true
-	}
-	fetched, err := d.modelFetcher(ctx)
-	if err != nil {
-		return merge(manifestModels), false
-	}
-	d.cachedModels = fetched
-	d.catalogFetched = time.Now()
-	return merge(manifestModels, d.cachedModels), true
 }
 
 // Close shuts down monitoring, allowing at most five seconds for active requests.
