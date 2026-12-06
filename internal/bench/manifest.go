@@ -208,12 +208,17 @@ func LoadCampaign(filename string) (Record, error) {
 	if models == nil || len(models) == 0 {
 		return nil, fmt.Errorf("models must be a nonempty array")
 	}
-	// Antigravity models are not OpenRouter IDs, so provider/model form is only
-	// waived when every agent in the matrix is Antigravity.
-	nativeModels := len(records(data["agents"])) > 0
-	for _, agent := range records(data["agents"]) {
-		if agent["kind"] != "antigravity" {
-			nativeModels = false
+	// Antigravity and Claude Code use their own model names, not OpenRouter IDs.
+	// The provider/model form is waived only when every agent in the matrix has
+	// the same one of those kinds, because each model runs on every agent.
+	nativeModels := false
+	if agents := records(data["agents"]); len(agents) > 0 {
+		kind := text(agents[0]["kind"])
+		nativeModels = kind == "antigravity" || kind == "claude-code"
+		for _, agent := range agents {
+			if text(agent["kind"]) != kind {
+				nativeModels = false
+			}
 		}
 	}
 	seen := map[string]bool{}
@@ -239,8 +244,8 @@ func LoadCampaign(filename string) (Record, error) {
 		if err = checkKeys(agent, []string{"id", "kind", "command"}, []string{"id", "kind"}); err != nil {
 			return nil, err
 		}
-		if agent["kind"] != "pi" && agent["kind"] != "opencode" && agent["kind"] != "antigravity" {
-			return nil, fmt.Errorf("Supported live agents: pi, opencode, antigravity")
+		if agent["kind"] != "pi" && agent["kind"] != "opencode" && agent["kind"] != "antigravity" && agent["kind"] != "claude-code" {
+			return nil, fmt.Errorf("Supported live agents: pi, opencode, antigravity, claude-code")
 		}
 		if c, ok := agent["command"]; ok {
 			if err = checkCommand(c); err != nil {
