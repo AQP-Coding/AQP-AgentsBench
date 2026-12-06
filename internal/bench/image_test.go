@@ -166,3 +166,69 @@ func TestPythonImagePreservesPinnedAgentGraphAndBuildGuards(t *testing.T) {
 		t.Fatal(example)
 	}
 }
+
+func TestClaudeCodeImageRetainsVerifierToolsAndPinnedBinaries(t *testing.T) {
+	dockerfile := imageDirRead(t, "claude-code-gentle-python", "Dockerfile")
+	for _, required := range []string{
+		"FROM python:3.11-slim-bookworm",
+		"claude-code-linux-x64-2.1.332.tgz",
+		"sha512sum -c",
+		"sha256sum -c",
+		"/usr/local/bin/claude",
+		"/usr/local/bin/gentle-ai",
+		"DISABLE_AUTOUPDATER=1",
+		"GENTLE_AI_NO_SELF_UPDATE=1",
+		"pip install --no-cache-dir -r /tmp/requirements.txt",
+		"USER agent",
+		"ENV HOME=/home/agent",
+		"WORKDIR /workspace",
+		`CMD ["python", "--version"]`,
+	} {
+		if !strings.Contains(dockerfile, required) {
+			t.Errorf("claude-code image missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"COPY . .", "| bash", "| sh ", "| sh\n", "install.sh", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "npm install"} {
+		if strings.Contains(dockerfile, forbidden) {
+			t.Errorf("claude-code image contains forbidden pattern %q", forbidden)
+		}
+	}
+	if !strings.Contains(imageDirRead(t, "claude-code-gentle-python", "requirements.txt"), "pytest>=8") {
+		t.Error("missing selected Python verifier dependency")
+	}
+	apt := imageDirRead(t, "claude-code-gentle-python", "apt-packages.txt")
+	for _, pkg := range []string{"ca-certificates", "git", "ripgrep"} {
+		if !strings.Contains(apt, pkg) {
+			t.Errorf("missing OS package %q", pkg)
+		}
+	}
+	patterns := strings.Split(imageDirRead(t, "claude-code-gentle-python", "Dockerfile.dockerignore"), "\n")
+	for _, required := range []string{".git", ".aqp-bench", ".atl", "INIT.md", "**/.env", "**/.aws", "**/.claude", "**/.claude.json", "**/.credentials.json", "**/auth.json", "**/credentials.json", "**/node_modules"} {
+		found := false
+		for _, p := range patterns {
+			if p == required {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing build guard %s", required)
+		}
+	}
+	readme := imageDirRead(t, "claude-code-gentle-python", "README.md")
+	parts := strings.SplitN(readme, "```json\n", 2)
+	if len(parts) != 2 {
+		t.Fatal("missing documented agent configuration")
+	}
+	body := strings.SplitN(parts[1], "\n```", 2)[0]
+	var example struct {
+		Agents []struct {
+			Kind string `json:"kind"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(body), &example); err != nil {
+		t.Fatal(err)
+	}
+	if len(example.Agents) != 1 || example.Agents[0].Kind != "claude-code" {
+		t.Fatalf("unexpected example: %+v", example)
+	}
+}
