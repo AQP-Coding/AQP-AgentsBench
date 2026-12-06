@@ -91,9 +91,10 @@ For `claude-code`, `ConfigureHarness` returns only `HOME=/home/agent`: no gatewa
 token and no API key, because the operator signs in inside the container. It rejects
 a staged `.claude/.credentials.json`, a `.claude.json` carrying login state
 (`oauthAccount`) or a Console key (`primaryApiKey`), and a `.claude/settings.json`
-that sets `apiKeyHelper`, routes through `env` (`ANTHROPIC_API_KEY`,
-`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`,
-`CLAUDE_CONFIG_DIR`), or selects a different `model`. Other Claude Code settings,
+that sets `apiKeyHelper`, `awsAuthRefresh`, or `awsCredentialExport`, routes
+through `env` (any `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `AWS_*`, `GOOGLE_*`,
+`CLOUD_ML_*`, or `VERTEX_*` name, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, or a
+proxy variable), or selects a different `model`. Other Claude Code settings,
 `CLAUDE.md`, skills, and MCP configuration stay as selected. `StageHarness` rejects a
 `.credentials.json` file for every agent kind and treats `accessToken`,
 `refreshToken`, and `primaryApiKey` like the other literal credential fields.

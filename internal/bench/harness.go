@@ -23,14 +23,18 @@ var (
 		"accesstoken": true, "refreshtoken": true, "primaryapikey": true,
 	}
 	// claudeCodeRoutingEnv names settings variables that would replace the
-	// operator's container login with another credential or API endpoint.
+	// operator's container login with another credential, provider, endpoint,
+	// proxy, or model. Names with a claudeCodeRoutingEnvPrefixes prefix also match.
 	claudeCodeRoutingEnv = map[string]bool{
-		"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "ANTHROPIC_BASE_URL": true,
 		"CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CONFIG_DIR": true,
+		"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true,
 	}
-	privateKeyPattern = []byte("PRIVATE KEY-----")
-	apiKeyPattern     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`)
-	frontMatterModel  = regexp.MustCompile(`(?m)^model:\s*([^\n]+)`)
+	claudeCodeRoutingEnvPrefixes = []string{"ANTHROPIC_", "CLAUDE_CODE_USE_", "AWS_", "GOOGLE_", "CLOUD_ML_", "VERTEX_"}
+	// claudeCodeCredentialSettings are settings keys that run credential commands.
+	claudeCodeCredentialSettings = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
+	privateKeyPattern            = []byte("PRIVATE KEY-----")
+	apiKeyPattern                = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`)
+	frontMatterModel             = regexp.MustCompile(`(?m)^model:\s*([^\n]+)`)
 )
 
 func checkHarnessFile(filename string) error {
@@ -259,13 +263,21 @@ func validateHarnessModels(value any, model string) error {
 }
 
 // validateClaudeCodeSettings rejects Claude Code settings that select another
-// credential or endpoint (apiKeyHelper or routing env variables) or another model.
+// credential, provider, endpoint, proxy, or model through credential commands
+// or env variables, or a model other than the selected one.
 func validateClaudeCodeSettings(config Record, model string) error {
-	if _, ok := config["apiKeyHelper"]; ok {
-		return fmt.Errorf("Claude Code settings must not set credentials or API routing")
+	for _, key := range claudeCodeCredentialSettings {
+		if _, ok := config[key]; ok {
+			return fmt.Errorf("Claude Code settings must not set credentials or API routing")
+		}
 	}
 	for name := range object(config["env"]) {
-		if claudeCodeRoutingEnv[name] {
+		upper := strings.ToUpper(name)
+		routing := claudeCodeRoutingEnv[upper]
+		for _, prefix := range claudeCodeRoutingEnvPrefixes {
+			routing = routing || strings.HasPrefix(upper, prefix)
+		}
+		if routing {
 			return fmt.Errorf("Claude Code settings must not set credentials or API routing")
 		}
 	}

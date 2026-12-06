@@ -322,6 +322,12 @@ func TestConfigureHarnessClaudeCodeIsolatesHomeAndRejectsStagedCredentials(t *te
 		{"base URL env", ".claude/settings.json", `{"env":{"ANTHROPIC_BASE_URL":"http://proxy"}}`, "Claude Code settings must not set credentials or API routing"},
 		{"OAuth token env", ".claude/settings.json", `{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"$T"}}`, "Claude Code settings must not set credentials or API routing"},
 		{"model conflict", ".claude/settings.json", `{"model":"opus"}`, "Selected harness model conflicts with benchmark provider"},
+		{"Bedrock switch env", ".claude/settings.json", `{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"Vertex base URL env", ".claude/settings.json", `{"env":{"ANTHROPIC_VERTEX_BASE_URL":"http://x"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"model env", ".claude/settings.json", `{"env":{"ANTHROPIC_MODEL":"opus"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"AWS credential env", ".claude/settings.json", `{"env":{"AWS_BEARER_TOKEN_BEDROCK":"$T"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"proxy env", ".claude/settings.json", `{"env":{"HTTPS_PROXY":"http://proxy"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"AWS auth refresh", ".claude/settings.json", `{"awsAuthRefresh":"aws sso login"}`, "Claude Code settings must not set credentials or API routing"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			home := t.TempDir()
