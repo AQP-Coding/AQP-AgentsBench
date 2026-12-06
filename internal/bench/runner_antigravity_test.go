@@ -486,11 +486,19 @@ type antigravitySpyRuntime struct {
 	onExec      func([]string)
 	onSpawn     func([]string) Process
 	loginPrompt string
+	// logoutCode is the exit code returned for `claude auth logout`.
+	logoutCode int
 }
 
 func (r *antigravitySpyRuntime) Exec(ctx context.Context, id string, command []string, timeout time.Duration) (ExecResult, error) {
 	if r.onExec != nil {
 		r.onExec(command)
+	}
+	switch strings.Join(command, " ") {
+	case "claude auth logout":
+		return ExecResult{ReturnCode: r.logoutCode}, nil
+	case "claude auth status --json":
+		return ExecResult{ReturnCode: 1, Stdout: `{"loggedIn":false}`}, nil
 	}
 	if len(command) > 0 && command[0] == "rm" {
 		return ExecResult{}, nil

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -274,26 +275,54 @@ func scanOAuthLoginOutput(data []byte, atEOF bool) (int, []byte, error) {
 }
 
 // cleanupContainerOAuth signs out and wipes ephemeral OAuth files inside
-// container /home/agent tmpfs before container stop and workspace export.
-// Claude Code logout deletes .credentials.json but keeps ~/.claude.json, so
-// both state paths are removed afterwards. Failures are ignored: the wipe
-// still runs, and the container is removed next.
-func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, command []string) {
+// container /home/agent tmpfs, then verifies the result, before container stop
+// and workspace export. For claude-code it requires `claude auth logout` to
+// succeed and `claude auth status --json` to report loggedIn false (that
+// command exits 1 when logged out, so only its JSON is read, and never logged).
+// Logout deletes .credentials.json but keeps ~/.claude.json, so both state
+// paths are removed and checked. The wipe runs even when logout fails; every
+// failure is returned, joined.
+func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, command []string) error {
 	if runtimeHandle == nil || container == "" {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 	defer cancel()
-	paths := []string{"rm", "-rf", "/home/agent/.config/antigravity", "/home/agent/.gemini"}
+	var failures []error
+	run := func(name string, argv []string) (ExecResult, bool) {
+		result, err := runtimeHandle.Exec(ctx, container, argv, 15*time.Second)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", name, err))
+			return result, false
+		}
+		return result, true
+	}
+	paths := []string{"/home/agent/.config/antigravity", "/home/agent/.gemini"}
 	if kind == "claude-code" {
 		executable := "claude"
 		if len(command) > 0 {
 			executable = command[0]
 		}
-		_, _ = runtimeHandle.Exec(ctx, container, []string{executable, "auth", "logout"}, 15*time.Second)
-		paths = []string{"rm", "-rf", "/home/agent/.claude", "/home/agent/.claude.json"}
+		paths = []string{"/home/agent/.claude", "/home/agent/.claude.json"}
+		if logout, ok := run("claude auth logout", []string{executable, "auth", "logout"}); ok {
+			if logout.ReturnCode != 0 {
+				failures = append(failures, fmt.Errorf("claude auth logout exited with code %d: %s", logout.ReturnCode, strings.TrimSpace(logout.Stderr)))
+			} else if status, ok := run("claude auth status", []string{executable, "auth", "status", "--json"}); ok {
+				var state Record
+				if err := decodeJSON([]byte(status.Stdout), &state); err != nil || state["loggedIn"] != false {
+					failures = append(failures, errors.New("claude auth status after logout does not report loggedIn: false"))
+				}
+			}
+		}
 	}
-	_, _ = runtimeHandle.Exec(ctx, container, paths, 15*time.Second)
+	if wipe, ok := run("rm -rf", append([]string{"rm", "-rf"}, paths...)); ok && wipe.ReturnCode != 0 {
+		failures = append(failures, fmt.Errorf("rm -rf exited with code %d: %s", wipe.ReturnCode, strings.TrimSpace(wipe.Stderr)))
+	}
+	check := append([]string{"sh", "-c", `for p in "$@"; do if [ -e "$p" ]; then echo "$p"; exit 1; fi; done`, "sh"}, paths...)
+	if remain, ok := run("credential file check", check); ok && remain.ReturnCode != 0 {
+		failures = append(failures, fmt.Errorf("credential files remain: %s", strings.TrimSpace(remain.Stdout)))
+	}
+	return errors.Join(failures...)
 }
 
 // antigravityBypassedMetrics builds an honest gateway-bypassed metrics record
