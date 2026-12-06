@@ -15,10 +15,18 @@ var (
 		"auth.json": true, ".env": true, "credentials": true,
 		"credentials.json": true, "id_rsa": true, "id_ed25519": true,
 		"plugin-secrets.json": true, "oauth_creds.json": true,
+		".credentials.json": true,
 	}
 	harnessSecretKeys = map[string]bool{
 		"apikey": true, "api_key": true, "token": true, "password": true,
 		"secret": true, "access_token": true, "refresh_token": true,
+		"accesstoken": true, "refreshtoken": true, "primaryapikey": true,
+	}
+	// claudeCodeRoutingEnv names settings variables that would replace the
+	// operator's container login with another credential or API endpoint.
+	claudeCodeRoutingEnv = map[string]bool{
+		"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "ANTHROPIC_BASE_URL": true,
+		"CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CONFIG_DIR": true,
 	}
 	privateKeyPattern = []byte("PRIVATE KEY-----")
 	apiKeyPattern     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`)
@@ -250,12 +258,27 @@ func validateHarnessModels(value any, model string) error {
 	return nil
 }
 
+// validateClaudeCodeSettings rejects Claude Code settings that select another
+// credential or endpoint (apiKeyHelper or routing env variables) or another model.
+func validateClaudeCodeSettings(config Record, model string) error {
+	if _, ok := config["apiKeyHelper"]; ok {
+		return fmt.Errorf("Claude Code settings must not set credentials or API routing")
+	}
+	for name := range object(config["env"]) {
+		if claudeCodeRoutingEnv[name] {
+			return fmt.Errorf("Claude Code settings must not set credentials or API routing")
+		}
+	}
+	return validateHarnessModels(config, model)
+}
+
 // ConfigureHarness adds the mandatory gateway provider while keeping the
-// credential itself only in the returned environment map. For antigravity
-// (gateway-bypassed container OAuth), it rejects pre-staged credential files
-// and returns an isolated HOME environment with no gateway token.
+// credential itself only in the returned environment map. For antigravity and
+// claude-code (gateway-bypassed container OAuth), it rejects pre-staged
+// credential files and returns an isolated HOME environment with no gateway
+// token or API key.
 func ConfigureHarness(home, kind, model, gatewayURL, token string) (map[string]string, error) {
-	if kind != "pi" && kind != "opencode" && kind != "antigravity" {
+	if kind != "pi" && kind != "opencode" && kind != "antigravity" && kind != "claude-code" {
 		return nil, fmt.Errorf("Unsupported agent kind: %s", kind)
 	}
 	for _, conflict := range []string{
@@ -264,6 +287,7 @@ func ConfigureHarness(home, kind, model, gatewayURL, token string) (map[string]s
 		filepath.Join(home, ".pi", "agent", "auth.json"),
 		filepath.Join(home, ".config", "antigravity", "plugin-secrets.json"),
 		filepath.Join(home, ".gemini", "oauth_creds.json"),
+		filepath.Join(home, ".claude", ".credentials.json"),
 	} {
 		if _, err := os.Lstat(conflict); err == nil {
 			return nil, fmt.Errorf("Remove incompatible credential/JSONC configuration from selected harness")
@@ -281,6 +305,35 @@ func ConfigureHarness(home, kind, model, gatewayURL, token string) (map[string]s
 			return nil, err
 		}
 		if err := validateHarnessModels(existing, model); err != nil {
+			return nil, err
+		}
+		return map[string]string{"HOME": "/home/agent"}, nil
+	}
+	if kind == "claude-code" {
+		// ~/.claude.json may hold MCP servers, but login state or a Console key
+		// would replace the per-run container login.
+		accountPath := filepath.Join(home, ".claude.json")
+		if err := checkConfigAncestors(accountPath); err != nil {
+			return nil, err
+		}
+		account, err := readConfig(accountPath)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range []string{"oauthAccount", "primaryApiKey"} {
+			if _, ok := account[key]; ok {
+				return nil, fmt.Errorf("Remove incompatible credential/JSONC configuration from selected harness")
+			}
+		}
+		settingsPath := filepath.Join(home, ".claude", "settings.json")
+		if err := checkConfigAncestors(settingsPath); err != nil {
+			return nil, err
+		}
+		settings, err := readConfig(settingsPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateClaudeCodeSettings(settings, model); err != nil {
 			return nil, err
 		}
 		return map[string]string{"HOME": "/home/agent"}, nil
@@ -417,6 +470,9 @@ func ValidateWorkspace(workspace, kind, model string) error {
 	case "antigravity":
 		candidates = []string{filepath.Join(root, ".gemini", "antigravity-cli", "settings.json")}
 		configDirectory = ".gemini"
+	case "claude-code":
+		candidates = []string{filepath.Join(root, ".claude", "settings.json"), filepath.Join(root, ".claude", "settings.local.json")}
+		configDirectory = ".claude"
 	default:
 		candidates = []string{filepath.Join(root, ".pi", "settings.json"), filepath.Join(root, ".pi", "models.json")}
 	}
@@ -447,7 +503,9 @@ func ValidateWorkspace(workspace, kind, model string) error {
 					front := strings.SplitN(content, "---", 3)
 					if len(front) > 2 {
 						for _, match := range frontMatterModel.FindAllStringSubmatch(front[1], -1) {
-							if strings.Trim(strings.TrimSpace(match[1]), "\"'") != "aqp/"+model {
+							value := strings.Trim(strings.TrimSpace(match[1]), "\"'")
+							// Claude Code subagents may inherit or repeat the selected model.
+							if value != "aqp/"+model && !(kind == "claude-code" && (value == model || value == "inherit")) {
 								return fmt.Errorf("Project agent model conflicts with benchmark provider")
 							}
 						}
@@ -485,7 +543,12 @@ func ValidateWorkspace(workspace, kind, model string) error {
 		if err != nil {
 			return err
 		}
-		if err := validateHarnessModels(config, model); err != nil {
+		if kind == "claude-code" {
+			err = validateClaudeCodeSettings(config, model)
+		} else {
+			err = validateHarnessModels(config, model)
+		}
+		if err != nil {
 			return err
 		}
 		if len(object(config["provider"])) > 0 || len(object(config["providers"])) > 0 {

@@ -87,8 +87,22 @@ and [OpenCode provider configuration](https://opencode.ai/docs/providers/) descr
 these custom-provider APIs. [OpenCode precedence](https://opencode.ai/docs/config/)
 puts runtime inline configuration after project configuration.
 
+For `claude-code`, `ConfigureHarness` returns only `HOME=/home/agent`: no gateway
+token and no API key, because the operator signs in inside the container. It rejects
+a staged `.claude/.credentials.json`, a `.claude.json` carrying login state
+(`oauthAccount`) or a Console key (`primaryApiKey`), and a `.claude/settings.json`
+that sets `apiKeyHelper`, routes through `env` (`ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`CLAUDE_CONFIG_DIR`), or selects a different `model`. Other Claude Code settings,
+`CLAUDE.md`, skills, and MCP configuration stay as selected. `StageHarness` rejects a
+`.credentials.json` file for every agent kind and treats `accessToken`,
+`refreshToken`, and `primaryApiKey` like the other literal credential fields.
+
 Call `ValidateWorkspace(workspace, kind, model)` before execution to
-reject known repository-level provider/model overrides. Executable plugins may
+reject known repository-level provider/model overrides. For `claude-code` it
+checks `.claude/settings.json`, `.claude/settings.local.json`, and every JSON file
+under `.claude/` with the same settings rules, and project subagents under `.claude/`
+may set `model:` only to `inherit` or the selected model. Executable plugins may
 spawn their own clients, acquire credentials, or alter networking; normal outbound
 egress is NOT a forced-routing firewall. Such harness behavior is unsupported and
 must be audited before comparing runs. Do not claim complete accounting for an

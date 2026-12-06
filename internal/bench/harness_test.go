@@ -284,3 +284,103 @@ func TestConfigureHarnessAntigravityIsolatesHomeAndRejectsStagedSecrets(t *testi
 		t.Fatal("expected workspace .gemini model override to be rejected")
 	}
 }
+
+func writeHarnessTestFile(t *testing.T, root, relative, content string) string {
+	t.Helper()
+	full := filepath.Join(root, relative)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return full
+}
+
+func TestConfigureHarnessClaudeCodeIsolatesHomeAndRejectsStagedCredentials(t *testing.T) {
+	env, err := ConfigureHarness(t.TempDir(), "claude-code", "haiku", "", "")
+	if err != nil {
+		t.Fatalf("claude-code configure failed: %v", err)
+	}
+	if len(env) != 1 || env["HOME"] != "/home/agent" {
+		t.Fatalf("claude-code must get only an isolated HOME, no gateway token or API key: %#v", env)
+	}
+	allowed := t.TempDir()
+	writeHarnessTestFile(t, allowed, ".claude/settings.json", `{"model":"haiku","env":{"BASH_DEFAULT_TIMEOUT_MS":"60000"}}`)
+	writeHarnessTestFile(t, allowed, ".claude.json", `{"mcpServers":{}}`)
+	if _, err := ConfigureHarness(allowed, "claude-code", "haiku", "", ""); err != nil {
+		t.Fatalf("harmless Claude Code settings rejected: %v", err)
+	}
+	for _, tt := range []struct {
+		name, path, content, want string
+	}{
+		{"credential file", ".claude/.credentials.json", `{}`, "credential"},
+		{"account login state", ".claude.json", `{"oauthAccount":{"emailAddress":"x"}}`, "credential"},
+		{"console API key", ".claude.json", `{"primaryApiKey":"x"}`, "credential"},
+		{"API key helper", ".claude/settings.json", `{"apiKeyHelper":"echo key"}`, "Claude Code settings must not set credentials or API routing"},
+		{"API key env", ".claude/settings.json", `{"env":{"ANTHROPIC_API_KEY":"$KEY"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"base URL env", ".claude/settings.json", `{"env":{"ANTHROPIC_BASE_URL":"http://proxy"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"OAuth token env", ".claude/settings.json", `{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"$T"}}`, "Claude Code settings must not set credentials or API routing"},
+		{"model conflict", ".claude/settings.json", `{"model":"opus"}`, "Selected harness model conflicts with benchmark provider"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeHarnessTestFile(t, home, tt.path, tt.content)
+			if _, err := ConfigureHarness(home, "claude-code", "haiku", "", ""); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err=%v want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestStageHarnessRejectsClaudeCodeCredentials(t *testing.T) {
+	source := t.TempDir()
+	credentials := writeHarnessTestFile(t, source, ".credentials.json", `{}`)
+	if err := StageHarness([]Record{{"source": credentials, "target": ".claude/.credentials.json"}}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "credential") {
+		t.Fatalf("StageHarness accepted .credentials.json: %v", err)
+	}
+	for _, key := range []string{"accessToken", "refreshToken", "primaryApiKey"} {
+		renamed := writeHarnessTestFile(t, source, key+".json", `{"claudeAiOauth":{"`+key+`":"literal"}}`)
+		if err := StageHarness([]Record{{"source": renamed, "target": "copy.json"}}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "literal credentials") {
+			t.Fatalf("StageHarness accepted literal %s: %v", key, err)
+		}
+	}
+	reference := writeHarnessTestFile(t, source, "reference.json", `{"accessToken":"$TOKEN","refreshToken":false}`)
+	if err := StageHarness([]Record{{"source": reference, "target": "reference.json"}}, t.TempDir()); err != nil {
+		t.Fatalf("environment references and falsy values stay allowed: %v", err)
+	}
+}
+
+func TestValidateWorkspaceClaudeCodeRejectsProjectRouting(t *testing.T) {
+	if err := ValidateWorkspace(t.TempDir(), "claude-code", "haiku"); err != nil {
+		t.Fatalf("empty workspace rejected: %v", err)
+	}
+	allowed := t.TempDir()
+	writeHarnessTestFile(t, allowed, ".claude/settings.json", `{"permissions":{"allow":["Bash(ls:*)"]}}`)
+	writeHarnessTestFile(t, allowed, ".claude/agents/inherit.md", "---\nname: helper\nmodel: inherit\n---\nHelp.")
+	writeHarnessTestFile(t, allowed, ".claude/agents/same.md", "---\nname: same\nmodel: haiku\n---\nHelp.")
+	if err := ValidateWorkspace(allowed, "claude-code", "haiku"); err != nil {
+		t.Fatalf("project settings without routing rejected: %v", err)
+	}
+	for _, tt := range []struct{ name, path, content string }{
+		{"settings base URL", ".claude/settings.json", `{"env":{"ANTHROPIC_BASE_URL":"http://proxy"}}`},
+		{"local settings key helper", ".claude/settings.local.json", `{"apiKeyHelper":"echo k"}`},
+		{"settings model", ".claude/settings.json", `{"model":"opus"}`},
+		{"subagent model", ".claude/agents/other.md", "---\nname: other\nmodel: opus\n---\nHelp."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := t.TempDir()
+			writeHarnessTestFile(t, ws, tt.path, tt.content)
+			if err := ValidateWorkspace(ws, "claude-code", "haiku"); err == nil {
+				t.Fatal("expected project override to be rejected")
+			}
+		})
+	}
+	linked := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(linked, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateWorkspace(linked, "claude-code", "haiku"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked .claude accepted: %v", err)
+	}
+}
