@@ -90,7 +90,7 @@ func commandHelp(command string) string {
 	case "validate":
 		return common + "Validate a campaign without model calls or Docker\n\npositional arguments:\n  manifest\n\noptions:\n" + options
 	case "run":
-		return common + "Run a campaign; requires prepared Docker images and an explicit API key (or --allow-container-oauth for Antigravity)\n\npositional arguments:\n  manifest\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n                        Explicit environment variable containing the provider key\n  --allow-container-oauth\n                        Opt in to ephemeral per-run Google OAuth login inside Antigravity containers (exposes offline cloud-platform token in container tmpfs; see docs/security.md)\n"
+		return common + "Run a campaign; requires prepared Docker images and an explicit API key (or --allow-container-oauth for Antigravity and Claude Code)\n\npositional arguments:\n  manifest\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n                        Explicit environment variable containing the provider key\n  --allow-container-oauth\n                        Opt in to ephemeral per-run OAuth login inside Antigravity and Claude Code containers (exposes a refresh token in container tmpfs during the run; see docs/security.md)\n"
 	case "demo":
 		return common + "Offline simulation: mock provider and trusted local execution, no Docker or paid calls\n\noptions:\n" + options
 	case "list":
@@ -104,7 +104,7 @@ func commandHelp(command string) string {
 	case "answer":
 		return common + "Submit one human reply; structured question replies use JSON\n\npositional arguments:\n  run_id\n  request_id\n  reply                 Text, yes/no for confirmation, JSON string[][] for OpenCode questions, optionId for Antigravity permissions, or null to cancel\n\noptions:\n" + options
 	case "rerun":
-		return common + "Explicitly rerun a retained definition as a new linked run\n\npositional arguments:\n  run_id\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n  --allow-container-oauth\n                        Opt in to ephemeral per-run Google OAuth login inside Antigravity containers\n"
+		return common + "Explicitly rerun a retained definition as a new linked run\n\npositional arguments:\n  run_id\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n  --allow-container-oauth\n                        Opt in to ephemeral per-run OAuth login inside Antigravity and Claude Code containers\n"
 	case "dashboard":
 		return common + "Serve loopback-only live monitoring; no mutation controls\n\noptions:\n" + options + "  --port PORT\n"
 	default:
@@ -350,7 +350,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return writeError(loadErr)
 		}
 		if campaignNeedsContainerOAuth(campaign) && !parsed.allowContainerOAuth {
-			return writeError(errors.New(antigravityOAuthOptInError))
+			return writeError(errors.New(containerOAuthOptInError))
 		}
 		var key string
 		if campaignNeedsGatewayKey(campaign) {
@@ -600,7 +600,7 @@ func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io
 		"models": []any{definition["model"]}, "harnesses": []any{definition["harness"]}, "trials": 1,
 		"concurrency": 1, "limits": definition["limits"]}
 	if campaignNeedsContainerOAuth(campaign) && !args.allowContainerOAuth {
-		fmt.Fprintf(stderr, "Error: %s\n", antigravityOAuthOptInError)
+		fmt.Fprintf(stderr, "Error: %s\n", containerOAuthOptInError)
 		return 2
 	}
 	var key string
