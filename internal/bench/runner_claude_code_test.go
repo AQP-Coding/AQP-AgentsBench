@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func claudeCodeCampaign(t *testing.T, withCostLimit bool, agents ...Record) Record {
@@ -181,25 +182,38 @@ func TestRunCampaignClaudeCodeLoginFailureSkipsAgentAndStillCleansUp(t *testing.
 }
 
 func TestClaudeCodeOAuthLoginRelaysURLAndSendsCodeOnlyToStdin(t *testing.T) {
-	promptRead := make(chan struct{})
+	urlRelayed := make(chan struct{})
+	var relayOnce sync.Once
 	reader, writer := io.Pipe()
 	stdin := &adapterTestWriter{}
 	process := &adapterTestProcess{stdin: stdin, stdout: reader, stderr: io.NopCloser(strings.NewReader("")),
 		running: true, closeOutput: func() { _ = writer.Close() }}
+	// The operator answers only after seeing the URL, so the fake process
+	// exits only after the URL line has reached notify.
 	stdin.write = func(p []byte) error {
-		<-promptRead
+		select {
+		case <-urlRelayed:
+		case <-time.After(5 * time.Second):
+			t.Error("login URL was never relayed")
+		}
 		go func() { _ = writer.Close(); _ = process.Terminate() }()
 		return nil
 	}
 	go func() {
 		_, _ = writer.Write([]byte("If the browser didn't open, visit:\nhttps://claude.ai/oauth/authorize?code=true\n"))
-		close(promptRead)
 	}()
 	runtime := &adapterTestRuntime{process: process}
 	var mu sync.Mutex
 	var notes []string
 	err := defaultClaudeCodeOAuthLogin(context.Background(), runtime, "cid", []string{"/opt/bin/claude", "--effort", "low"},
-		newOAuthLineSource(strings.NewReader("pasted-code-789\n")), func(msg string) { mu.Lock(); notes = append(notes, msg); mu.Unlock() })
+		newOAuthLineSource(strings.NewReader("pasted-code-789\n")), func(msg string) {
+			mu.Lock()
+			notes = append(notes, msg)
+			mu.Unlock()
+			if strings.Contains(msg, "https://claude.ai/oauth/authorize") {
+				relayOnce.Do(func() { close(urlRelayed) })
+			}
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
