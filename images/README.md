@@ -6,7 +6,7 @@ Keep each image recipe and its dependency manifests in `images/<name>/`. Build f
 |---|---|---|
 | [pi-gentle-python](pi-gentle-python/README.md) | `aqp-agentsbench/pi-gentle-python:0.1.0` | Python 3.11, Node 24, Pi, Gentle Shell and its pinned Gentle-ai |
 | [antigravity-gentle-python](antigravity-gentle-python/README.md) | `aqp-agentsbench/antigravity-gentle-python:0.1.0` | Python 3.11, Antigravity CLI (`agy` 1.5.20), and pinned Gentle-ai 5.1.0 |
-| [claude-code-gentle-python](claude-code-gentle-python/README.md) | `aqp-agentsbench/claude-code-gentle-python:0.1.0` | Python 3.11, Claude Code (`claude` 2.1.332), and pinned Gentle-ai 5.1.0 |
+| [claude-code-gentle-python](claude-code-gentle-python/README.md) | `aqp-agentsbench/claude-code-gentle-python:0.1.0` | Python 3.11, Claude Code (`claude` 2.1.332), and optional pinned Gentle-ai 5.1.0 (`--build-arg WITH_GENTLE_AI=0` omits it) |
 
 ```bash
 docker --host unix:///var/run/docker.sock build --platform linux/amd64 \

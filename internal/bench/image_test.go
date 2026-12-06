@@ -174,8 +174,9 @@ func TestClaudeCodeImageRetainsVerifierToolsAndPinnedBinaries(t *testing.T) {
 		"claude-code-linux-x64-2.1.332.tgz",
 		"sha512sum -c",
 		"sha256sum -c",
-		"/usr/local/bin/claude",
-		"/usr/local/bin/gentle-ai",
+		"ARG WITH_GENTLE_AI=1",
+		`if [ "${WITH_GENTLE_AI}" = "1" ]; then`,
+		"COPY --from=fetch /out/ /usr/local/bin/",
 		"DISABLE_AUTOUPDATER=1",
 		"GENTLE_AI_NO_SELF_UPDATE=1",
 		"pip install --no-cache-dir -r /tmp/requirements.txt",
@@ -214,7 +215,13 @@ func TestClaudeCodeImageRetainsVerifierToolsAndPinnedBinaries(t *testing.T) {
 			t.Errorf("missing build guard %s", required)
 		}
 	}
+	if strings.Contains(dockerfile, "COPY --from=fetch /out/gentle-ai") {
+		t.Error("gentle-ai must be optional, not copied unconditionally")
+	}
 	readme := imageDirRead(t, "claude-code-gentle-python", "README.md")
+	if !strings.Contains(readme, "--build-arg WITH_GENTLE_AI=0") {
+		t.Error("README must document building without gentle-ai")
+	}
 	parts := strings.SplitN(readme, "```json\n", 2)
 	if len(parts) != 2 {
 		t.Fatal("missing documented agent configuration")
