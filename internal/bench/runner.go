@@ -743,6 +743,8 @@ func defaultAdapterFactory(runtimeHandle Runtime, container string, command []st
 		return NewOpenCodeAdapter(runtimeHandle, container, command)
 	case "antigravity":
 		return NewAntigravityAdapter(runtimeHandle, container, command)
+	case "claude-code":
+		return NewClaudeCodeAdapter(runtimeHandle, container, command)
 	default:
 		return nil
 	}
