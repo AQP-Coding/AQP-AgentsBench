@@ -2,6 +2,7 @@ package bench
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -190,6 +191,7 @@ func runContainerOAuthLogin(ctx context.Context, runtimeHandle Runtime, containe
 		defer ioWait.Done()
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 4096), 64*1024)
+		scanner.Split(scanOAuthLoginOutput)
 		for scanner.Scan() {
 			if loginCtx.Err() != nil {
 				return
@@ -255,6 +257,20 @@ func runContainerOAuthLogin(ctx context.Context, runtimeHandle Runtime, containe
 		return fmt.Errorf("%s OAuth login failed (exit code %d)", label, exitCode)
 	}
 	return nil
+}
+
+// scanOAuthLoginOutput splits login output into lines, and also emits a
+// pending input prompt that ends with "> " and no newline, such as Claude
+// Code's "Paste code here if prompted > ", so the operator sees it before typing.
+func scanOAuthLoginOutput(data []byte, atEOF bool) (int, []byte, error) {
+	advance, token, err := bufio.ScanLines(data, atEOF)
+	if advance > 0 || token != nil || err != nil {
+		return advance, token, err
+	}
+	if bytes.HasSuffix(data, []byte("> ")) {
+		return len(data), bytes.TrimRight(data, " "), nil
+	}
+	return 0, nil, nil
 }
 
 // cleanupContainerOAuth signs out and wipes ephemeral OAuth files inside

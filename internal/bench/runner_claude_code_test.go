@@ -309,3 +309,52 @@ func TestRunCampaignClaudeCodeManualStopLogsOutBeforeContainerStop(t *testing.T)
 		t.Fatalf("logout and wipe must run before the first container stop: %s", order)
 	}
 }
+
+func TestContainerOAuthLoginRelaysPromptWithoutNewlineBeforeReadingCode(t *testing.T) {
+	promptRelayed := make(chan struct{})
+	var once sync.Once
+	reader, writer := io.Pipe()
+	stdin := &adapterTestWriter{}
+	process := &adapterTestProcess{stdin: stdin, stdout: reader, stderr: io.NopCloser(strings.NewReader("")),
+		running: true, closeOutput: func() { _ = writer.Close() }}
+	stdin.write = func(p []byte) error {
+		go func() {
+			_, _ = writer.Write([]byte("Login successful.\n"))
+			_ = writer.Close()
+			_ = process.Terminate()
+		}()
+		return nil
+	}
+	go func() { _, _ = writer.Write([]byte("Paste code here if prompted > ")) }()
+	// The operator only types after seeing the prompt.
+	input, inputWriter := io.Pipe()
+	go func() {
+		select {
+		case <-promptRelayed:
+			_, _ = inputWriter.Write([]byte("code-1\n"))
+		case <-time.After(3 * time.Second):
+			t.Error("prompt without a trailing newline was not relayed before the code was read")
+			_ = inputWriter.Close()
+			_ = writer.Close()
+			_ = process.Terminate()
+		}
+	}()
+	var mu sync.Mutex
+	var notes []string
+	err := defaultClaudeCodeOAuthLogin(context.Background(), &adapterTestRuntime{process: process}, "cid", nil, newOAuthLineSource(input), func(msg string) {
+		mu.Lock()
+		notes = append(notes, msg)
+		mu.Unlock()
+		if strings.Contains(msg, "Paste code here if prompted >") {
+			once.Do(func() { close(promptRelayed) })
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if notes[len(notes)-1] != "Login successful." {
+		t.Fatalf("later output must still be relayed line by line: %q", notes)
+	}
+}
