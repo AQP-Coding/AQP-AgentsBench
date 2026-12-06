@@ -28,7 +28,7 @@ Delivery: `ask-on-risk`; chain strategy `feature-branch-chain` (L4). Local commi
 - [x] T6 — S8 — inline — `fix(runner): verify container OAuth cleanup instead of ignoring errors` (+ docs/security.md) — commit bb13f52
 - [x] T7 — S9 — inline — `feat(images): make gentle-ai optional in the claude-code image` (+ image README) — commit 8081663
 - [x] T8 — S8 — live — re-run `test1` to confirm logout succeeded in the container (operator signs in) — run 50a48e8b09364891b86cdc34901c89b7, docs commit below
-- [ ] T9 — S1,S7 — inline — Feature Branch Chain slices (tracker `feat/claude-code-support` -> `main`, child branches `feat/cc-0N-*`); push/PR only with explicit authorization
+- [ ] T9 — S1,S7 — inline — Feature Branch Chain slices built locally in worktree `../AQP-AgentsBench-worktrees/cc-chain` (all slices green); push/PR awaits explicit authorization
 
 ## Log
 
@@ -94,3 +94,13 @@ Delivery: `ask-on-risk`; chain strategy `feature-branch-chain` (L4). Local commi
 - Antigravity logout question (2026-12-06): runner never verified Antigravity sign-out; `agy` 1.5.24 has no standalone logout/auth/status command (ACP `logout` only). Follow-up issue drafted in conversation scratch, awaiting maintainer pre-flight affirmation and publish instruction.
 - L5 (2026-12-06): "Here is the output, please tell me the draft issue path so I can review it." + live run output.
 - T8 live evidence (run `50a48e8b09364891b86cdc34901c89b7`, default image `aqp-agentsbench/claude-code-gentle-python:0.1.0` ID 586544600627, `claude` 2.1.332, `haiku`, Team seat): `status: completed`, 5/5, `credential_cleanup: {"status": "verified"}` (logout exit 0, status JSON `loggedIn: false`, wipe + existence check passed), `infrastructure_incidents: false`, `agent_seconds` 5.28, tokens 6 / 322 / thought 56, `cost_usd: null`. The paste prompt "Paste code here if prompted >" appeared before the code (fix 22fb177 confirmed live). The login URL still wraps across two lines (documented). Still unverified: server-side refresh-token revocation, `WITH_GENTLE_AI=0` image in a live run, gentle-ai usage, other tasks.
+- T9 Feature Branch Chain (local only, worktree `../AQP-AgentsBench-worktrees/cc-chain`, cherry-picks with `-x`; each slice: `gofmt -l .` empty, `go vet ./...` 0, `go test ./...` 0):
+  - Tracker `feat/claude-code-support` (from `origin/main` 74d8c81): this feature document (+96). Draft tracker PR -> `main`, `Closes #21`.
+  - PR 1 `feat/cc-01-manifest-and-image` -> tracker: manifest kind (8dd7817), image (deb67ab), optional gentle-ai (8081663) — 10 files, +255/-10. One README conflict resolved (verification line without the later live-run sentence).
+  - PR 2 `feat/cc-02-stream-json-adapter` -> PR 1: adapter (6fbe552) — 5 files, +443/-4 (`size:exception` candidate: one behavior with its fixtures, like Antigravity PR 2).
+  - PR 3 `feat/cc-03-harness-isolation` -> PR 2: f87e89e, 31c834a — 3 files, +207/-11.
+  - PR 4 `feat/cc-04-container-oauth` -> PR 3: 4615cc3, 483f429 — 11 files, +364/-48.
+  - PR 5 `feat/cc-05-verified-cleanup` -> PR 4: 882b050, 22fb177, bb13f52 — 6 files, +362/-23.
+  - PR 6 `feat/cc-06-live-proof-docs` -> PR 5: affd705, bdb048f — 7 files, +28/-7. README conflict resolved by taking the source branch's final file.
+  - Final slice tree identical to `feat/claude-code-adapter` outside `odd/` (`git diff --stat` empty).
+- Next: maintainer review; authorization to push the 7 branches and open the Draft tracker + 6 chained PRs (PR template, AI-assistance declaration, `Refs #21`); separate decision on the Antigravity sign-out follow-up issue (draft in conversation scratch).
