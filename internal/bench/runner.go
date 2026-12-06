@@ -663,6 +663,12 @@ func watchRun(agentCtx context.Context, cancel context.CancelFunc, campaignCtx c
 			}
 			if stop && !stopSent {
 				control.stop(reason)
+				// Sign out and wipe container OAuth state while the container still
+				// runs; after Stop these commands can no longer execute. Ctrl+C also
+				// cancels the agent directly, so that path may stop the container first.
+				if kind := text(object(spec["agent"])["kind"]); containerOAuthKind(kind) {
+					cleanupContainerOAuth(runtimeHandle, container, kind, stringsOf(object(spec["agent"])["command"]))
+				}
 				cancel()
 				stopSent = true
 				if err := runtimeHandle.Stop(context.Background(), container); err != nil {

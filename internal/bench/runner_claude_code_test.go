@@ -230,3 +230,82 @@ func TestClaudeCodeOAuthLoginRelaysURLAndSendsCodeOnlyToStdin(t *testing.T) {
 		t.Fatalf("code must reach only stdin: notes=%q stdin=%q", joined, stdin.bytes.String())
 	}
 }
+
+// orderSpyRuntime records execs and stops in one sequence, serializing calls
+// into the shared fake so watcher and runner stops cannot race in the test.
+type orderSpyRuntime struct {
+	*runnerTestRuntime
+	mu    sync.Mutex
+	steps []string
+}
+
+func (r *orderSpyRuntime) record(step string) {
+	r.mu.Lock()
+	r.steps = append(r.steps, step)
+	r.mu.Unlock()
+}
+
+func (r *orderSpyRuntime) Exec(ctx context.Context, id string, command []string, timeout time.Duration) (ExecResult, error) {
+	r.record("exec:" + strings.Join(command, " "))
+	if len(command) > 0 && (command[0] == "rm" || command[0] == "claude") {
+		return ExecResult{}, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.runnerTestRuntime.Exec(ctx, id, command, timeout)
+}
+
+func (r *orderSpyRuntime) Stop(ctx context.Context, id string) error {
+	r.record("stop")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.runnerTestRuntime.Stop(ctx, id)
+}
+
+func TestRunCampaignClaudeCodeManualStopLogsOutBeforeContainerStop(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	spy := &orderSpyRuntime{runnerTestRuntime: newRunnerTestRuntime()}
+	results, err := RunCampaign(context.Background(), claudeCodeCampaign(t, false), store, RunOptions{
+		AllowContainerOAuth: true,
+		RuntimeFactory:      func() (Runtime, error) { return spy, nil },
+		OAuthLogin: func(context.Context, Runtime, string, string, []string, string, func(string)) error {
+			return nil
+		},
+		AdapterFactory: func(Runtime, string, []string, string) AgentAdapter {
+			return antigravityTestAdapter(func(ctx context.Context, _ string, _ string, _ EventHandler, _ AskHandler) error {
+				rows, err := store.List()
+				if err != nil || len(rows) == 0 {
+					return err
+				}
+				if err := store.Stop(text(rows[0]["id"])); err != nil {
+					return err
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+					t.Error("manual stop did not cancel the agent")
+				}
+				return nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text(results[0]["status"]) != "incomplete" || text(results[0]["stop_reason"]) != "manual_stop" {
+		t.Fatalf("unexpected result: %#v", results[0])
+	}
+	spy.mu.Lock()
+	order := strings.Join(spy.steps, " -> ")
+	spy.mu.Unlock()
+	logout := strings.Index(order, "exec:claude auth logout")
+	wipe := strings.Index(order, "exec:rm -rf /home/agent/.claude /home/agent/.claude.json")
+	stop := strings.Index(order, "stop")
+	if logout < 0 || wipe < 0 || stop < 0 || !(logout < wipe && wipe < stop) {
+		t.Fatalf("logout and wipe must run before the first container stop: %s", order)
+	}
+}
