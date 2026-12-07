@@ -8,12 +8,14 @@ import (
 // Normalized agent activity events recorded for the live agent view, in
 // addition to the lifecycle events (agent_start, agent_end, agent_usage):
 //
-//	message     {text}                                  assistant text
-//	thinking    {text}                                  reasoning the agent exposes
+//	message     {text, partial?}                        assistant text
+//	thinking    {text, partial?}                        reasoning the agent exposes
 //	tool_call   {tool_id, name, input, truncated?}      a tool invocation
 //	tool_result {tool_id, status: ok|error, output, truncated?}
 //
-// Adapters emit only what their agent actually reports; nothing is invented.
+// partial marks a fragment of streamed text; consecutive partial events of one
+// agent belong together. Adapters emit only what their agent actually reports;
+// nothing is invented.
 // Text fields are capped so one huge tool output cannot bloat the store.
 
 // adapterEventTextLimit caps the bytes of one event text field.

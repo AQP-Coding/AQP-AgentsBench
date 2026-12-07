@@ -327,6 +327,53 @@ func adapterAntigravityUsage(usage Record) Record {
 	return out
 }
 
+// adapterAntigravityActivity maps one ACP session/update to activity events.
+// Message and thought chunks are fragments, marked partial so a viewer can join
+// them. A tool call becomes tool_call; its first completed or failed
+// tool_call_update becomes tool_result. Other updates (plans, commands, usage,
+// in-progress tool updates) are not activity events.
+func adapterAntigravityActivity(update Record, onEvent EventHandler) {
+	switch text(update["sessionUpdate"]) {
+	case "agent_message_chunk", "agent_thought_chunk":
+		content := object(update["content"])
+		if content["type"] != "text" {
+			return
+		}
+		kind := "message"
+		if text(update["sessionUpdate"]) == "agent_thought_chunk" {
+			kind = "thinking"
+		}
+		adapterEmit(onEvent, kind, "main", "", adapterLimitedFields(Record{"partial": true}, "text", text(content["text"])))
+	case "tool_call":
+		input := update["rawInput"]
+		if input == nil {
+			input = update["args"]
+		}
+		adapterEmit(onEvent, "tool_call", "main", "", adapterLimitedFields(Record{"tool_id": text(update["toolCallId"]),
+			"name": defaultText(update, "name", defaultText(update, "title", "tool"))}, "input", adapterCompactJSON(input)))
+	case "tool_call_update":
+		status := text(update["status"])
+		if status != "completed" && status != "failed" {
+			return
+		}
+		output := adapterCompactJSON(update["rawOutput"])
+		if output == "" {
+			parts := []string{}
+			for _, item := range array(update["content"]) {
+				if value := adapterContentText([]any{object(item)["content"]}); value != "" {
+					parts = append(parts, value)
+				}
+			}
+			output = strings.Join(parts, "\n")
+		}
+		result := "ok"
+		if status == "failed" {
+			result = "error"
+		}
+		adapterEmit(onEvent, "tool_result", "main", "", adapterLimitedFields(Record{"tool_id": text(update["toolCallId"]), "status": result}, "output", output))
+	}
+}
+
 // handleRequestOrNotification maps one agent-initiated ACP record. Only
 // session/update message chunks and permission requests carry benchmark meaning.
 func (a *AntigravityAdapter) handleRequestOrNotification(record Record, onEvent EventHandler, dialogs *adapterDialogs, send func(Record) error) {
@@ -336,12 +383,7 @@ func (a *AntigravityAdapter) handleRequestOrNotification(record Record, onEvent 
 	isRequest := hasID && rawID != nil
 	switch {
 	case !isRequest && method == "session/update":
-		update := object(params["update"])
-		if text(update["sessionUpdate"]) == "agent_message_chunk" {
-			if content := object(update["content"]); content["type"] == "text" {
-				adapterEmit(onEvent, "message", "main", "", Record{"text": content["text"]})
-			}
-		}
+		adapterAntigravityActivity(object(params["update"]), onEvent)
 	case isRequest && method == "session/request_permission":
 		request := cloneRecord(params)
 		if request == nil {

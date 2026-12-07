@@ -206,9 +206,17 @@ record the agent's visible activity for the live agent view: `message` (`text`),
 `thinking` (`text`), `tool_call` (`tool_id`, `name`, `input`), and `tool_result`
 (`tool_id`, `status` `ok` or `error`, `output`). Each event carries `agent_id` and
 `parent_id`, and text fields are capped at 4,000 bytes (`truncated: true` when
-shortened). An adapter records only what its agent actually reports; an agent that
-exposes no reasoning has no `thinking` events. Claude Code emits all four; the
-other adapters are being extended (issue #31).
+shortened). Text that arrives in fragments is marked `partial: true`; consecutive
+partial events of one agent form one message. An adapter records only what its agent
+actually reports; an agent that exposes no reasoning has no `thinking` events.
+Claude Code emits complete `message`, `thinking`, `tool_call`, and `tool_result`
+blocks. Antigravity maps ACP `session/update`: `agent_message_chunk` and
+`agent_thought_chunk` become partial `message` and `thinking`, `tool_call` becomes
+`tool_call` (its `name`, or `title` when there is none, and `rawInput`), and the
+first `completed` or `failed` `tool_call_update` becomes `tool_result` (`rawOutput`
+or its text content); plans and other updates are not recorded. The `tool_call`
+and `tool_call_update` shapes were observed on `agy` 1.5.20; the chunk shapes
+follow the ACP specification. Pi and OpenCode are being extended (issue #31).
 
 ## Attribution and measurement limits
 
