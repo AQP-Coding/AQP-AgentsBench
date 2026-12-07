@@ -170,12 +170,21 @@ func (m *Model) footerLines() []string {
 	switch {
 	case m.filtering:
 		status = styleAccent.Render("/ ") + m.filter + styleAccent.Render("▏")
+	case m.notice != "":
+		style := styleOK
+		if m.noticeErr {
+			style = styleDanger
+		}
+		status = style.Render(m.notice)
 	case m.readErr != "":
 		status = styleDanger.Render("✗ Store read failed: "+m.readErr) + styleMuted.Render(" (showing last data)")
 	default:
 		status = styleMuted.Render(fmt.Sprintf("%d of %d runs", len(m.visible), len(m.runs)))
 		if m.filter != "" {
 			status += styleMuted.Render(" · filter: ") + m.filter
+		}
+		if badge := m.questionBadge(); badge != "" {
+			status += styleMuted.Render(" · ") + styleWarn.Render("? "+badge)
 		}
 	}
 	return []string{truncate(status, m.width), truncate(m.keyHints(), m.width)}
@@ -186,16 +195,31 @@ type hint struct{ key, label string }
 func (m *Model) keyHints() string {
 	var hints []hint
 	switch {
+	case m.modal != nil || m.stop != nil:
+		hints = m.questionHints()
 	case m.filtering:
 		hints = []hint{{"type", "filter"}, {"Enter", "keep"}, {"Esc", "clear"}, {"Ctrl+C", "quit"}}
 	case m.help:
 		hints = []hint{{"?", "close help"}, {"q", "quit"}}
+	case m.focus == focusQuestions:
+		hints = m.questionHints()
 	case m.focus == focusAgent:
-		hints = []hint{{"↑↓", "scroll"}, {"End", "follow"}, {"t", "thinking"}, {"e", "tools"}, {"Esc", "back"}, {"?", "help"}, {"q", "quit"}}
+		hints = []hint{{"↑↓", "scroll"}, {"End", "follow"}, {"t", "thinking"}, {"e", "tools"}}
+		if len(m.pendingFor(m.agent.runID)) > 0 {
+			hints = append(hints, hint{"u", "answer"})
+		}
+		if run := m.agentRun(); run != nil && canStop(run) {
+			hints = append(hints, hint{"x", "stop"})
+		}
+		hints = append(hints, hint{"Esc", "back"}, hint{"?", "help"}, hint{"q", "quit"})
 	case m.focus == focusDetail:
-		hints = []hint{{"↑↓ j k", "scroll"}, {"PgUp PgDn", "page"}, {"a", "agent"}, {"Esc", "back"}, {"?", "help"}, {"q", "quit"}}
+		hints = []hint{{"↑↓ j k", "scroll"}, {"PgUp PgDn", "page"}, {"a", "agent"}}
+		hints = append(hints, m.listActionHints()...)
+		hints = append(hints, hint{"Esc", "back"}, hint{"?", "help"}, hint{"q", "quit"})
 	default:
-		hints = []hint{{"↑↓ j k", "move"}, {"Enter", "report"}, {"a", "agent"}, {"/", "filter"}, {"Tab", "panel"}, {"?", "help"}, {"q", "quit"}}
+		hints = []hint{{"↑↓ j k", "move"}, {"Enter", "report"}, {"a", "agent"}}
+		hints = append(hints, m.listActionHints()...)
+		hints = append(hints, hint{"/", "filter"}, hint{"Tab", "panel"}, hint{"?", "help"}, hint{"q", "quit"})
 	}
 	parts := make([]string, len(hints))
 	for i, h := range hints {
@@ -204,9 +228,30 @@ func (m *Model) keyHints() string {
 	return strings.Join(parts, styleMuted.Render(" · "))
 }
 
+// listActionHints lists u (questions) and x (stop) only where they apply.
+func (m *Model) listActionHints() []hint {
+	var hints []hint
+	if len(m.questions) > 0 {
+		hints = append(hints, hint{"u", "questions"})
+	}
+	if run := m.selectedRun(); run != nil && canStop(run) {
+		hints = append(hints, hint{"x", "stop"})
+	}
+	return hints
+}
+
 func (m *Model) mainLines(l layout) []string {
+	switch {
+	case m.modal != nil:
+		return m.modalLines(l)
+	case m.stop != nil:
+		return m.stopLines()
+	}
 	if m.help {
 		return helpLines()
+	}
+	if m.focus == focusQuestions {
+		return m.questionLines(l)
 	}
 	if m.focus == focusAgent {
 		return m.agentLines(l)
@@ -233,6 +278,9 @@ func helpLines() []string {
 		{"g G / Home End", "first or last run"},
 		{"Enter", "open the selected run's report"},
 		{"a", "open the live agent view of the selected run"},
+		{"u", "questions view; in the agent view, answer the run's question"},
+		{"x", "stop the selected run (preparing or running only)"},
+		{"r", "questions view: this run only / all runs"},
 		{"t  e", "agent view: show or hide thinking, tool details"},
 		{"End  G", "agent view: follow new events (any scroll up pauses)"},
 		{"Esc", "back to the list; clear the filter"},

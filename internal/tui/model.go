@@ -38,7 +38,16 @@ type Config struct {
 	// AgentHeader renders the agent view header for a run (up to three lines:
 	// agent and model, task, trial and status, agent time and tokens) fitted to
 	// width at the given time. Nil uses a plain header.
-	AgentHeader  func(run Record, now time.Time, width int, color bool) []string
+	AgentHeader func(run Record, now time.Time, width int, color bool) []string
+	// Questions lists pending human questions of all runs, oldest first; read
+	// together with the runs. Nil disables the questions view.
+	Questions func() ([]Record, error)
+	// Answer validates and records a reply to a pending question; a non-nil
+	// error is shown in the dialog. Nil disables answering.
+	Answer func(runID, requestID, reply string) error
+	// Stop requests a stop of a running run; a non-nil error is shown. Nil
+	// disables stopping.
+	Stop         func(runID string) error
 	Interval     time.Duration // store polling period and idle event polling; default 1s
 	LiveInterval time.Duration // event polling while the run is active; default 275ms
 	NoColor      bool          // NO_COLOR: no colors and no logo
@@ -51,6 +60,7 @@ const (
 	focusList focusPane = iota
 	focusDetail
 	focusAgent
+	focusQuestions
 )
 
 const (
@@ -65,8 +75,12 @@ const (
 type readMsg struct {
 	seq  int
 	runs []Record
-	err  error
-	at   time.Time
+	// questions are the pending questions read with the runs; qerr is a
+	// failed question read.
+	questions []Record
+	qerr      error
+	err       error
+	at        time.Time
 }
 
 // pollMsg fires when it is time to read the store again.
@@ -101,6 +115,15 @@ type Model struct {
 	seq, applied int
 	readErr      string
 	updated      time.Time
+
+	questions []Record
+	qRun      string // questions view narrowed to this run, or all
+	qSel      string
+	qIdx      int
+	modal     *answerModal
+	stop      *stopDialog
+	notice    string
+	noticeErr bool
 }
 
 // New creates the model; the first read starts from Init.
@@ -125,10 +148,14 @@ func (m *Model) Init() tea.Cmd {
 // readCmd reads the store off the update path, so a slow or failing read never
 // blocks input.
 func (m *Model) readCmd(seq int) tea.Cmd {
-	source, now := m.cfg.Source, m.cfg.Now
+	source, now, questions := m.cfg.Source, m.cfg.Now, m.cfg.Questions
 	return func() tea.Msg {
 		runs, err := source.List()
-		return readMsg{seq: seq, runs: runs, err: err, at: now()}
+		msg := readMsg{seq: seq, runs: runs, err: err, at: now()}
+		if questions != nil {
+			msg.questions, msg.qerr = questions()
+		}
+		return msg
 	}
 }
 
@@ -147,8 +174,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.applyEvents(msg)
 	case eventsPollMsg:
 		return m, m.applyEventsPoll(msg)
+	case answerResultMsg:
+		return m, m.applyAnswer(msg)
+	case stopResultMsg:
+		return m, m.applyStop(msg)
 	case tea.PasteMsg:
-		if m.filtering {
+		if m.modal != nil {
+			if !m.modal.busy && len(m.modal.options) == 0 {
+				m.modal.input, m.modal.err = m.modal.input+inlineText(msg.Content), ""
+			}
+		} else if m.filtering {
 			m.setFilter(m.filter + inlineText(msg.Content))
 		}
 	case tea.KeyPressMsg:
@@ -168,13 +203,22 @@ func (m *Model) applyRead(msg readMsg) tea.Cmd {
 	if msg.seq > m.seq {
 		m.seq = msg.seq
 	}
-	if msg.err != nil {
+	switch {
+	case msg.err != nil:
 		m.readErr = sanitizeLine(msg.err.Error())
-	} else {
+	default:
 		m.readErr = ""
 		m.runs = msg.runs
 		m.updated = msg.at
 		m.rebuild()
+	}
+	if msg.qerr != nil {
+		if msg.err == nil {
+			m.readErr = sanitizeLine(msg.qerr.Error())
+		}
+	} else if msg.err == nil || msg.questions != nil {
+		m.questions = msg.questions
+		m.selectQuestion(m.qCursor())
 	}
 	if msg.seq < m.seq {
 		return nil
@@ -288,6 +332,14 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	m.notice = ""
+	// A dialog owns the keyboard: no global shortcut fires while it is open.
+	if m.modal != nil {
+		return m.handleModalKey(msg)
+	}
+	if m.stop != nil {
+		return m.handleStopKey(key)
+	}
 	if m.filtering {
 		m.handleFilterKey(msg)
 		return nil
@@ -305,11 +357,27 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if m.focus == focusAgent {
-		m.handleAgentKey(msg)
+	switch m.focus {
+	case focusAgent:
+		switch key {
+		case "u":
+			if pending := m.pendingFor(m.agent.runID); len(pending) > 0 {
+				m.openModal(pending[0])
+			}
+		case "x":
+			m.openStop(m.agentRun())
+		default:
+			m.handleAgentKey(msg)
+		}
 		return nil
+	case focusQuestions:
+		return m.handleQuestionsKey(key)
 	}
 	switch key {
+	case "u":
+		m.openQuestions()
+	case "x":
+		m.openStop(m.selectedRun())
 	case "a":
 		return m.openAgent()
 	case "/":

@@ -251,6 +251,9 @@ func (m *Model) agentHeader() []string {
 
 func (m *Model) agentStatus() string {
 	switch {
+	case len(m.pendingFor(m.agent.runID)) > 0:
+		q := m.pendingFor(m.agent.runID)[0]
+		return styleWarn.Render("? Question pending: ") + sanitizeLine(str(q["question"])) + styleMuted.Render(" — u to answer")
 	case m.agent.err != "":
 		return styleDanger.Render("✗ Event read failed: "+m.agent.err) + styleMuted.Render(" (showing last events)")
 	case !m.agent.loaded:

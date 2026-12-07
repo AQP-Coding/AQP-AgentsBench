@@ -116,3 +116,81 @@ func TestTUIAgentHeader(t *testing.T) {
 		t.Fatal("color header should carry styles")
 	}
 }
+
+// TestCLIAnswerOutputIsUnchangedBySharedAnswerPath pins stdout, stderr and the
+// exit code of `aqp-bench answer` in text and --json modes, so sharing its core
+// with the TUI cannot change what the command prints.
+func TestCLIAnswerOutputIsUnchangedBySharedAnswerPath(t *testing.T) {
+	store, artifacts := cliStore(t)
+	for _, run := range []Record{{"id": "running", "status": "running"}, {"id": "completed", "status": "completed"}} {
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm := Record{"method": "confirm"}
+	first, _ := store.Question("running", "Proceed?", confirm)
+	second, _ := store.Question("running", "Proceed again?", confirm)
+	late, _ := store.Question("completed", "Late?", confirm)
+	cases := []struct {
+		name        string
+		args        []string
+		code        int
+		stdout, err string
+	}{
+		{"invalid", []string{"running", first, "perhaps"}, 2, "", "Error: Confirmation requires yes/no or true/false\n"},
+		{"unknown", []string{"running", "nope", "yes"}, 2, "", "Error: Unknown or already answered request\n"},
+		{"not running", []string{"completed", late, "yes"}, 2, "", "Error: Run is no longer waiting for agent replies\n"},
+		{"missing run", []string{"ghost", first, "yes"}, 2, "", "Error: 'ghost'\n"},
+		{"json ok", []string{"running", first, "yes", "--json"}, 0, "{\"answered\":\"" + first + "\"}\n", ""},
+		{"twice", []string{"running", first, "yes"}, 2, "", "Error: Unknown or already answered request\n"},
+		{"text ok", []string{"running", second, "null"}, 0, "✓ Answer recorded for request " + second + ".\n", ""},
+	}
+	for _, c := range cases {
+		code, stdout, stderr := invokeCLI(t, context.Background(), append([]string{"--artifacts", artifacts, "answer"}, c.args...)...)
+		if code != c.code || stdout != c.stdout || stderr != c.err {
+			t.Fatalf("%s: code=%d stdout=%q stderr=%q, want %d %q %q", c.name, code, stdout, stderr, c.code, c.stdout, c.err)
+		}
+	}
+}
+
+func TestTUIConfigAnswerAndStopReuseTheCLIPaths(t *testing.T) {
+	store, _ := cliStore(t)
+	for _, run := range []Record{{"id": "running", "status": "running"}, {"id": "completed", "status": "completed"}} {
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, _ := store.Question("running", "Proceed?", Record{"method": "confirm"})
+	cfg := tuiConfig(store, "/tmp/artifacts")
+	if cfg.Answer == nil || cfg.Stop == nil || cfg.Questions == nil {
+		t.Fatalf("answer, stop and questions are not wired: %#v", cfg)
+	}
+	pending, err := cfg.Questions()
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending questions = %v err=%v", pending, err)
+	}
+	if err := cfg.Answer("running", id, "perhaps"); err == nil || err.Error() != "Confirmation requires yes/no or true/false" {
+		t.Fatalf("invalid reply error = %v", err)
+	}
+	if err := cfg.Answer("running", id, "no"); err != nil {
+		t.Fatal(err)
+	}
+	if reply, _, _ := store.Response("running", id); reply != "no" {
+		t.Fatalf("reply = %#v", reply)
+	}
+	if err := cfg.Answer("running", id, "no"); err == nil || err.Error() != "Unknown or already answered request" {
+		t.Fatalf("second answer error = %v", err)
+	}
+	if err := cfg.Stop("completed"); err == nil || err.Error() != "Run is not currently executing an agent" {
+		t.Fatalf("stop completed error = %v", err)
+	}
+	if requested, _ := store.StopRequested("completed"); requested {
+		t.Fatal("completed run got a stop marker")
+	}
+	if err := cfg.Stop("running"); err != nil {
+		t.Fatal(err)
+	}
+	if requested, _ := store.StopRequested("running"); !requested {
+		t.Fatal("stop marker missing")
+	}
+}

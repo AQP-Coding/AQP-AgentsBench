@@ -527,14 +527,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			return 0
 		case "stop":
-			result, getErr := store.Get(parsed.runID)
-			if getErr != nil {
-				return writeError(getErr)
-			}
-			if status := text(result["status"]); status != "preparing" && status != "running" {
-				return writeError(errors.New("Run is not currently executing an agent"))
-			}
-			if stopErr := store.Stop(parsed.runID); stopErr != nil {
+			if stopErr := stopRun(store, parsed.runID); stopErr != nil {
 				return writeError(stopErr)
 			}
 			if err := emit(Record{"stop_requested": parsed.runID}, func(w io.Writer) {
@@ -580,46 +573,51 @@ func cliPendingQuestions(store *Store, runID string) ([]Record, error) {
 	return result, nil
 }
 
-func cliAnswer(store *Store, args cliArgs, stdout, stderr io.Writer) int {
-	questions, err := store.Questions(args.runID)
+// answerRequest is the answer path shared by `aqp-bench answer` and the TUI:
+// it finds the pending request, requires a running run, validates the reply
+// with CoerceAnswer and stores it. The error text is exactly what the CLI
+// prints after "Error: ".
+func answerRequest(store *Store, runID, requestID, reply string) error {
+	questions, err := store.Questions(runID)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
-		return 2
+		return cliError(err)
 	}
 	var question Record
 	for _, candidate := range questions {
-		if candidate["id"] == args.requestID {
+		if candidate["id"] == requestID {
 			question = candidate
 			break
 		}
 	}
 	if question == nil {
-		fmt.Fprintln(stderr, "Error: Unknown or already answered request")
-		return 2
+		return errors.New("Unknown or already answered request")
 	}
-	run, err := store.Get(args.runID)
+	run, err := store.Get(runID)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
-		return 2
+		return cliError(err)
 	}
 	if run["status"] != "running" {
-		fmt.Fprintln(stderr, "Error: Run is no longer waiting for agent replies")
-		return 2
+		return errors.New("Run is no longer waiting for agent replies")
 	}
-	if _, err := CoerceAnswer(args.reply, object(question["metadata"])); err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
+	if _, err := CoerceAnswer(reply, object(question["metadata"])); err != nil {
+		return err
 	}
-	answered, err := store.Answer(args.runID, args.requestID, args.reply)
+	answered, err := store.Answer(runID, requestID, reply)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
+		return err
 	}
 	if !answered {
-		fmt.Fprintln(stderr, "Error: Request was already answered")
+		return errors.New("Request was already answered")
+	}
+	return nil
+}
+
+func cliAnswer(store *Store, args cliArgs, stdout, stderr io.Writer) int {
+	if err := answerRequest(store, args.runID, args.requestID, args.reply); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 2
 	}
-	err = nil
+	var err error
 	if args.json {
 		err = json.NewEncoder(stdout).Encode(Record{"answered": args.requestID})
 	} else {
@@ -630,6 +628,19 @@ func cliAnswer(store *Store, args cliArgs, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return 0
+}
+
+// stopRun is the stop path shared by `aqp-bench stop` and the TUI: only a run
+// that is preparing or running can be stopped; the marker is idempotent.
+func stopRun(store *Store, runID string) error {
+	result, err := store.Get(runID)
+	if err != nil {
+		return err
+	}
+	if status := text(result["status"]); status != "preparing" && status != "running" {
+		return errors.New("Run is not currently executing an agent")
+	}
+	return store.Stop(runID)
 }
 
 func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io.Writer) int {
@@ -803,6 +814,9 @@ func tuiConfig(store *Store, artifacts string) tui.Config {
 		RunTable:    TUIRunTable,
 		RenderRun:   TUIRenderRun,
 		AgentHeader: TUIAgentHeader,
+		Questions:   func() ([]Record, error) { return cliPendingQuestions(store, "") },
+		Answer:      func(runID, requestID, reply string) error { return answerRequest(store, runID, requestID, reply) },
+		Stop:        func(runID string) error { return stopRun(store, runID) },
 		NoColor:     os.Getenv("NO_COLOR") != "",
 	}
 }

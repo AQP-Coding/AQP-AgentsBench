@@ -25,6 +25,8 @@ Stored text (task names, errors, agent output) passes through the same cleaning 
 | `PgUp` `PgDn`, `g` `G`, `Home` `End` | Page, first, last |
 | `Enter` | Open the selected run's report |
 | `a` | Open the live agent view of the selected run (from the list or the report) |
+| `u` | Open the questions view (listed only while questions are pending) |
+| `x` | Stop the selected run (listed only for a preparing or running run) |
 | `Esc` | Back to the list; clear the filter |
 | `Tab` | Switch between list and report |
 | `/` | Filter by task, agent, model, status, or ID; `Enter` keeps it, `Esc` clears it |
@@ -70,10 +72,25 @@ Colors come from the logo palette (navy, ice white, circuit blue) and follow the
 
 What each agent reports is what its adapter records, nothing is invented (see [agents.md](agents.md)): Claude Code reports text, thinking, tool calls and results, and sub-agent attribution; Antigravity reports message and thought chunks, tool calls and results; Pi reports text and thinking deltas and tool executions; OpenCode reports text and reasoning parts, tool states, and child sessions as sub-agents. Thinking appears only where the agent exposes it. Antigravity, Pi and OpenCode shapes are from their documented protocols and have not been verified against live runs.
 
+## Questions and stop
+
+A footer badge such as `? 2 questions pending` counts the pending human questions of running runs (the same set `aqp-bench questions` lists). Press `u` for the questions view: one row per question, and below it the selected question's run, request ID, text, and full stored metadata (method, offered options, structured questions). `r` narrows the view to the run selected in the list and back to all runs; `Enter` answers; `Esc` goes back. In the agent view of a run with a pending question, the status line shows the question and `u` answers it directly.
+
+| Key (questions view) | Action |
+| --- | --- |
+| `↑` `↓` / `j` `k`, `g` `G` | Move |
+| `Enter` | Answer the selected question |
+| `r` | This run only / all runs |
+| `Esc`, `Tab` | Back to the list |
+
+**Answering.** `Enter` opens a dialog. Questions with offered replies (Antigravity `optionId` options, OpenCode permission `once`/`always`/`reject`, confirmations `yes`/`no`, select options) show a list: move with `↑` `↓` and submit with `Enter`. The last entry, `null`, cancels the request. Other questions show a text input (JSON for structured questions, as in `aqp-bench answer`); `Enter` submits, `Ctrl+U` clears. Replies are validated by the same code as `aqp-bench answer`, so an invalid reply shows its error inside the dialog and the dialog stays open. The dialog keeps the keyboard until it is submitted or cancelled with `Esc`: `q`, `j`, `/`, `?`, `x`, and `u` are typed text (`Ctrl+C` still quits), and pasted newlines become spaces instead of submitting. After success the footer confirms `Answer recorded` and the list refreshes.
+
+**Stopping.** `x` on a preparing or running run opens a confirmation naming the run (short ID, task, agent, model): the agent stops and its workspace is still evaluated. `y` confirms; `n` or `Esc` cancels; any other key is ignored. For any other run the footer says why stop is unavailable. It uses the same rule and marker as `aqp-bench stop`.
+
 ## Not in this slice yet
 
-The TUI cannot yet answer pending questions, stop a run, or launch campaigns. These views are planned next in [#31](https://github.com/AQP-Coding/AQP-AgentsBench/issues/31). Use `aqp-bench questions`, `answer`, `stop`, and `run` meanwhile.
+The TUI cannot yet launch campaigns; this is planned next in [#31](https://github.com/AQP-Coding/AQP-AgentsBench/issues/31). Use `aqp-bench run` meanwhile.
 
 ## Development
 
-The TUI lives in `internal/tui` and does not import `internal/bench` (which starts it). `internal/bench/cli.go` hands it the store (which also serves `EventsAfter` for the agent view) and exported adapters, `TUIRunTable`, `TUIRenderRun` and `TUIAgentHeader`, which delegate to the shared renderer. Model tests run without a terminal.
+The TUI lives in `internal/tui` and does not import `internal/bench` (which starts it). `internal/bench/cli.go` hands it callbacks for pending questions, answering and stopping (`answerRequest` and `stopRun`, the same functions behind `aqp-bench answer` and `stop`), the store (which also serves `EventsAfter` for the agent view) and exported adapters, `TUIRunTable`, `TUIRenderRun` and `TUIAgentHeader`, which delegate to the shared renderer. Model tests run without a terminal.
