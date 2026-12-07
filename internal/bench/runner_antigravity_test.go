@@ -419,6 +419,9 @@ type antigravityMultiTrialRuntime struct {
 }
 
 func (r *antigravityMultiTrialRuntime) Exec(ctx context.Context, id string, command []string, timeout time.Duration) (ExecResult, error) {
+	if len(command) > 0 && command[0] == "python3" {
+		return ExecResult{Stdout: "revoked\n"}, nil
+	}
 	if len(command) > 0 && command[0] == "rm" {
 		if r.onWipe != nil {
 			r.onWipe()
@@ -497,6 +500,9 @@ type antigravitySpyRuntime struct {
 func (r *antigravitySpyRuntime) Exec(ctx context.Context, id string, command []string, timeout time.Duration) (ExecResult, error) {
 	if r.onExec != nil {
 		r.onExec(command)
+	}
+	if len(command) > 0 && command[0] == "python3" {
+		return ExecResult{Stdout: "revoked\n"}, nil
 	}
 	switch strings.Join(command, " ") {
 	case "claude auth logout":

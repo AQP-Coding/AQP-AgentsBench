@@ -187,21 +187,8 @@ func (a *AntigravityAdapter) Run(ctx context.Context, prompt, model string, onEv
 		if err := rpcFailure("initialize failed", response); err != nil {
 			return err
 		}
-		// Best-effort ACP logout clears the ephemeral container OAuth session as
-		// soon as the turn finishes, bounded so a dead or silent server cannot hang teardown.
-		defer func() {
-			if runCtx.Err() != nil {
-				return
-			}
-			select {
-			case <-readerDone:
-				return
-			default:
-			}
-			logoutCtx, logoutCancel := context.WithTimeout(runCtx, 2*time.Second)
-			defer logoutCancel()
-			_, _ = callWithCtx(logoutCtx, "logout", Record{})
-		}()
+		// No logout here: logout deletes the token file that the runner's
+		// cleanup revokes first (cleanupContainerOAuth), then it logs out.
 		if response, err = call("session/new", Record{"cwd": "/workspace", "mcpServers": []any{}}); err != nil {
 			return err
 		}

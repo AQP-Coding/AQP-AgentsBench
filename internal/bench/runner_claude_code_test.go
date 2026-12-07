@@ -398,6 +398,9 @@ func cleanupScript(override map[string]ExecResult, failing map[string]error) fun
 		if result, ok := override[argv]; ok {
 			return result, nil
 		}
+		if strings.HasPrefix(argv, "python3 -c ") {
+			return ExecResult{Stdout: "revoked\n"}, nil
+		}
 		if argv == "claude auth status --json" {
 			return ExecResult{ReturnCode: 1, Stdout: `{"loggedIn":false,"authMethod":"none"}`}, nil
 		}
@@ -446,7 +449,7 @@ func TestCleanupContainerOAuthVerifiesLogoutAndWipe(t *testing.T) {
 	if err := cleanupContainerOAuth(agy, "cid", "antigravity", nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(agy.execs) != 4 || agy.execs[2] != "rm -rf /home/agent/.config/antigravity /home/agent/.gemini" || !strings.Contains(agy.execs[3], "/home/agent/.gemini") {
+	if len(agy.execs) != 5 || !strings.HasPrefix(agy.execs[0], "python3 -c ") || agy.execs[3] != "rm -rf /home/agent/.config/antigravity /home/agent/.gemini" || !strings.Contains(agy.execs[4], "/home/agent/.gemini") {
 		t.Fatalf("antigravity cleanup steps: %q", agy.execs)
 	}
 }

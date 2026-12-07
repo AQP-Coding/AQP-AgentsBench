@@ -163,7 +163,9 @@ func TestAntigravityAdapterDrivesACPTurnWithPermissionReply(t *testing.T) {
 	for _, record := range writes {
 		methods = append(methods, text(record["method"]))
 	}
-	if strings.Join(methods, ",") != "initialize,session/new,session/set_config_option,session/prompt,,logout" {
+	// The adapter no longer logs out: logout deletes the token file the runner's
+	// cleanup must revoke first.
+	if strings.Join(methods, ",") != "initialize,session/new,session/set_config_option,session/prompt," {
 		t.Fatalf("unexpected call order %v", methods)
 	}
 	initialize := object(writes[0]["params"])

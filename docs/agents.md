@@ -142,8 +142,8 @@ no client filesystem or terminal capabilities). It runs `initialize`, `session/n
 when given a suffixed `agy models` ID like `gemini-4-carbon-low`, both confirmed in
 returned `configOptions`; selection errors list the account's available models from
 `session/new`), `session/prompt` (requiring `stopReason: "end_turn"` and emitting
-any `usage` block as an `agent_usage` event), and a bounded best-effort ACP `logout`
-before exit. If a permission request (`session/request_permission`) is still sent,
+any `usage` block as an `agent_usage` event). It does not log out itself: the
+runner's cleanup must revoke the token before any logout deletes it. If a permission request (`session/request_permission`) is still sent,
 it passes complete metadata to the human callback; replies must match an offered
 `optionId` (validated by both `CoerceAnswer` and the adapter), or JSON `null` to
 cancel. Other agent-to-client requests are rejected with JSON-RPC `-32601`. Handshake,
@@ -154,8 +154,9 @@ shapes were observed on local `agy 1.5.20`, and two live `test1` container runs 
 `agent_message_chunk` streaming, `gentle-ai` in Antigravity containers, and
 cancellation/subagent behavior remain unverified. Container runs
 require explicit `--allow-container-oauth` opt-in, run `task.setup` before per-run
-ephemeral `agy acp --login --disable-telemetry`, then sign out through a fresh
-`agy acp` (`logout` reply checked, then `session/new` must fail with `-32000
+ephemeral `agy acp --login --disable-telemetry`, then revoke the run's refresh
+token at Google from inside the container (`python3` and HTTPS egress required),
+sign out through a fresh `agy acp` (`logout` reply checked, then `session/new` must fail with `-32000
 "Authentication required"`), wipe and check `/home/agent/.config/antigravity` and
 `/home/agent/.gemini` before container teardown (recorded in `credential_cleanup`;
 a failure fails the run), and bypass the OpenRouter

@@ -275,6 +275,42 @@ func scanOAuthLoginOutput(data []byte, atEOF bool) (int, []byte, error) {
 	return 0, nil, nil
 }
 
+// antigravityRevokeScript revokes the run's Google OAuth refresh token from
+// inside the container, so the token never reaches the host. It reads the
+// agy 1.5.20 token file and prints only a status word: "revoked" (also when
+// Google reports the token already invalid), "no-token" (no file, as when
+// login never completed), "unreadable-token", or "revoke-failed <detail>".
+// It needs python3 and HTTPS egress in the agent image.
+const antigravityRevokeScript = `import json, os, sys, urllib.error, urllib.parse, urllib.request
+path = os.path.expanduser("~/.gemini/antigravity-cli/antigravity-oauth-token")
+try:
+    token = json.load(open(path))["token"]
+except FileNotFoundError:
+    print("no-token")
+    sys.exit(0)
+except Exception:
+    print("unreadable-token")
+    sys.exit(1)
+value = token.get("refresh_token") or token.get("access_token")
+if not value:
+    print("no-token")
+    sys.exit(0)
+request = urllib.request.Request("https://oauth2.googleapis.com/revoke",
+    data=urllib.parse.urlencode({"token": value}).encode(),
+    headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+try:
+    with urllib.request.urlopen(request, timeout=20) as response:
+        print("revoked" if response.status == 200 else "revoke-failed %d" % response.status)
+except urllib.error.HTTPError as error:
+    try:
+        code = json.load(error).get("error", "")
+    except Exception:
+        code = ""
+    print("revoked" if code == "invalid_token" else "revoke-failed %d %s" % (error.code, code))
+except Exception as error:
+    print("revoke-failed %s" % type(error).__name__)
+`
+
 // antigravitySignOutTimeout bounds each ACP reply during sign-out; it leaves
 // room for logout to reach Google. Tests shorten it.
 var antigravitySignOutTimeout = 20 * time.Second
@@ -452,6 +488,13 @@ func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, comman
 	}
 	paths := []string{"/home/agent/.config/antigravity", "/home/agent/.gemini"}
 	if kind == "antigravity" {
+		// Revoke first: ACP logout deletes the token file but leaves the refresh
+		// token valid at Google.
+		if revoke, ok := run(ctx, "Antigravity token revocation", []string{"python3", "-c", antigravityRevokeScript}); ok {
+			if status := strings.TrimSpace(revoke.Stdout); status != "revoked" && status != "no-token" {
+				failures = append(failures, fmt.Errorf("Antigravity token revocation failed: %s", status))
+			}
+		}
 		if err := antigravitySignOut(ctx, runtimeHandle, container, command); err != nil {
 			failures = append(failures, err)
 		}

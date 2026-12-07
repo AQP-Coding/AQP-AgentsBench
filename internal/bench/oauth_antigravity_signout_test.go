@@ -90,10 +90,47 @@ func TestCleanupContainerOAuthVerifiesAntigravitySignOut(t *testing.T) {
 	if err := cleanupContainerOAuth(ok, "cid", "antigravity", []string{"/opt/agy", "--extra"}); err != nil {
 		t.Fatalf("verified sign-out failed: %v", err)
 	}
-	steps := strings.Join(ok.execs, "\n")
-	want := "spawn:/opt/agy acp --disable-telemetry\nspawn:/opt/agy acp --disable-telemetry\n" + wipe
-	if !strings.HasPrefix(steps, want) || strings.Count(steps, "\n") != 3 {
-		t.Fatalf("sign-out steps:\n%s", steps)
+	if len(ok.execs) != 5 || !strings.HasPrefix(ok.execs[0], "python3 -c ") ||
+		ok.execs[1] != "spawn:/opt/agy acp --disable-telemetry" || ok.execs[2] != "spawn:/opt/agy acp --disable-telemetry" || ok.execs[3] != wipe {
+		t.Fatalf("revocation must come before ACP logout, then the wipe:\n%s", strings.Join(ok.execs, "\n"))
+	}
+	if !strings.Contains(ok.execs[0], "https://oauth2.googleapis.com/revoke") || !strings.Contains(ok.execs[0], "antigravity-oauth-token") {
+		t.Fatalf("revocation must read the container token file and call Google's revocation endpoint: %s", ok.execs[0])
+	}
+	for _, tt := range []struct {
+		name   string
+		result ExecResult
+		err    error
+		want   string
+	}{
+		{"revocation rejected", ExecResult{Stdout: "revoke-failed 400 invalid_request\n"}, nil, "Antigravity token revocation failed: revoke-failed 400 invalid_request"},
+		{"revocation exec fails", ExecResult{}, io.ErrClosedPipe, "Antigravity token revocation"},
+		{"unreadable token file", ExecResult{ReturnCode: 1, Stdout: "unreadable-token\n"}, nil, "Antigravity token revocation failed: unreadable-token"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runtime := &acpScriptRuntime{scriptedExecRuntime: scriptedExecRuntime{script: func(argv string) (ExecResult, error) {
+				if strings.HasPrefix(argv, "python3 -c ") {
+					return tt.result, tt.err
+				}
+				return cleanupScript(nil, nil)(argv)
+			}}, reply: signedOutAgy(nil)}
+			err := cleanupContainerOAuth(runtime, "cid", "antigravity", nil)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err=%v want %q", err, tt.want)
+			}
+			if !strings.Contains(strings.Join(runtime.execs, "\n"), wipe) {
+				t.Fatal("logout and the wipe must still run after a failed revocation")
+			}
+		})
+	}
+	noToken := &acpScriptRuntime{scriptedExecRuntime: scriptedExecRuntime{script: func(argv string) (ExecResult, error) {
+		if strings.HasPrefix(argv, "python3 -c ") {
+			return ExecResult{Stdout: "no-token\n"}, nil
+		}
+		return cleanupScript(nil, nil)(argv)
+	}}, reply: signedOutAgy(nil)}
+	if err := cleanupContainerOAuth(noToken, "cid", "antigravity", nil); err != nil {
+		t.Fatalf("no token file (login never completed) is not a failure: %v", err)
 	}
 
 	for _, tt := range []struct {
@@ -188,7 +225,8 @@ func TestCleanupContainerOAuthWipeKeepsItsOwnDeadlineAfterSlowSignOut(t *testing
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	if len(runtime.ctxErrs) != 2 || runtime.ctxErrs[0] != nil || runtime.ctxErrs[1] != nil {
+	// Revocation runs first in the sign-out budget, then the wipe and check.
+	if len(runtime.ctxErrs) != 3 || runtime.ctxErrs[1] != nil || runtime.ctxErrs[2] != nil {
 		t.Fatalf("wipe and check must run with a live context: %v", runtime.ctxErrs)
 	}
 }
