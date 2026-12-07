@@ -130,6 +130,21 @@ func TestCampaignAcceptsAntigravityWithNativeModelIDs(t *testing.T) {
 	}
 }
 
+func TestCampaignAcceptsClaudeCodeWithNativeModelIDs(t *testing.T) {
+	path := writeCampaignWith(t, []any{Record{"id": "cc", "kind": "claude-code"}}, []any{"haiku", "claude-sonnet-5-5"})
+	campaign, err := LoadCampaign(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := ExpandRuns(campaign)
+	if len(runs) != 4 {
+		t.Fatalf("runs=%d", len(runs))
+	}
+	if text(object(runs[0]["agent"])["kind"]) != "claude-code" || text(runs[0]["model"]) != "haiku" {
+		t.Fatal(runs[0])
+	}
+}
+
 func TestCampaignModelAndKindRulesForExistingAgents(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -141,7 +156,10 @@ func TestCampaignModelAndKindRulesForExistingAgents(t *testing.T) {
 		{"opencode rejects native model id", []any{Record{"id": "oc", "kind": "opencode"}}, []any{"gemini-pro"}, "Use OpenRouter model IDs in provider/model form"},
 		{"mixed agents reject native model id", []any{Record{"id": "pi", "kind": "pi"}, Record{"id": "agy", "kind": "antigravity"}}, []any{"gemini-pro"}, "Use OpenRouter model IDs in provider/model form"},
 		{"mixed agents keep provider/model", []any{Record{"id": "pi", "kind": "pi"}, Record{"id": "agy", "kind": "antigravity"}}, []any{"vendor/a"}, ""},
-		{"unknown kind stays rejected", []any{Record{"id": "x", "kind": "claude"}}, []any{"vendor/a"}, "Supported live agents: pi, opencode, antigravity"},
+		{"unknown kind stays rejected", []any{Record{"id": "x", "kind": "claude"}}, []any{"vendor/a"}, "Supported live agents: pi, opencode, antigravity, claude-code"},
+		{"claude-code mixed with pi rejects native model id", []any{Record{"id": "pi", "kind": "pi"}, Record{"id": "cc", "kind": "claude-code"}}, []any{"haiku"}, "Use OpenRouter model IDs in provider/model form"},
+		{"claude-code mixed with antigravity rejects native model id", []any{Record{"id": "agy", "kind": "antigravity"}, Record{"id": "cc", "kind": "claude-code"}}, []any{"haiku"}, "Use OpenRouter model IDs in provider/model form"},
+		{"claude-code still rejects duplicate models", []any{Record{"id": "cc", "kind": "claude-code"}}, []any{"haiku", "haiku"}, "Duplicate models"},
 		{"antigravity still rejects duplicate models", []any{Record{"id": "agy", "kind": "antigravity"}}, []any{"gemini-pro", "gemini-pro"}, "Duplicate models"},
 		{"antigravity still rejects empty model", []any{Record{"id": "agy", "kind": "antigravity"}}, []any{""}, ""},
 	} {
