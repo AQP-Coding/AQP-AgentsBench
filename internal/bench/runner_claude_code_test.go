@@ -442,11 +442,11 @@ func TestCleanupContainerOAuthVerifiesLogoutAndWipe(t *testing.T) {
 			}
 		})
 	}
-	agy := &scriptedExecRuntime{script: cleanupScript(nil, nil)}
+	agy := &acpScriptRuntime{scriptedExecRuntime: scriptedExecRuntime{script: cleanupScript(nil, nil)}, reply: signedOutAgy(nil)}
 	if err := cleanupContainerOAuth(agy, "cid", "antigravity", nil); err != nil {
 		t.Fatal(err)
 	}
-	if agy.execs[0] != "rm -rf /home/agent/.config/antigravity /home/agent/.gemini" || !strings.Contains(agy.execs[1], "/home/agent/.gemini") || len(agy.execs) != 2 {
+	if len(agy.execs) != 4 || agy.execs[2] != "rm -rf /home/agent/.config/antigravity /home/agent/.gemini" || !strings.Contains(agy.execs[3], "/home/agent/.gemini") {
 		t.Fatalf("antigravity cleanup steps: %q", agy.execs)
 	}
 }

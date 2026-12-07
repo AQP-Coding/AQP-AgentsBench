@@ -428,7 +428,11 @@ func (r *antigravityMultiTrialRuntime) Exec(ctx context.Context, id string, comm
 	return r.runnerTestRuntime.Exec(ctx, id, command, timeout)
 }
 
-func (r *antigravityMultiTrialRuntime) Spawn(_ context.Context, _ string, _ []string, _ bool) (Process, error) {
+func (r *antigravityMultiTrialRuntime) Spawn(_ context.Context, _ string, argv []string, _ bool) (Process, error) {
+	// Cleanup's ACP sign-out processes answer like a signed-out agy 1.5.20.
+	if len(argv) > 1 && argv[1] == "acp" && !strings.Contains(strings.Join(argv, " "), "--login") {
+		return fakeAgyACP(signedOutAgy(nil)), nil
+	}
 	outR, outW := io.Pipe()
 	errR, errW := io.Pipe()
 	stdin := &adapterTestWriter{}
@@ -509,6 +513,10 @@ func (r *antigravitySpyRuntime) Exec(ctx context.Context, id string, command []s
 func (r *antigravitySpyRuntime) Spawn(_ context.Context, _ string, argv []string, _ bool) (Process, error) {
 	if r.onSpawn != nil {
 		_ = r.onSpawn(argv)
+	}
+	// Cleanup's ACP sign-out processes answer like a signed-out agy 1.5.20.
+	if len(argv) > 1 && argv[1] == "acp" && !strings.Contains(strings.Join(argv, " "), "--login") {
+		return fakeAgyACP(signedOutAgy(nil)), nil
 	}
 	reader, writer := io.Pipe()
 	stdin := &adapterTestWriter{}

@@ -154,8 +154,11 @@ shapes were observed on local `agy 1.5.20`, and two live `test1` container runs 
 `agent_message_chunk` streaming, `gentle-ai` in Antigravity containers, and
 cancellation/subagent behavior remain unverified. Container runs
 require explicit `--allow-container-oauth` opt-in, run `task.setup` before per-run
-ephemeral `agy acp --login --disable-telemetry`, wipe `/home/agent/.config/antigravity`
-and `/home/agent/.gemini` before container teardown, and bypass the OpenRouter
+ephemeral `agy acp --login --disable-telemetry`, then sign out through a fresh
+`agy acp` (`logout` reply checked, then `session/new` must fail with `-32000
+"Authentication required"`), wipe and check `/home/agent/.config/antigravity` and
+`/home/agent/.gemini` before container teardown (recorded in `credential_cleanup`;
+a failure fails the run), and bypass the OpenRouter
 gateway (`cost_usd: null`, `usage_source: "agent_reported"`). See
 [security boundaries](security.md#antigravity-google-ai-pro---allow-container-oauth).
 

@@ -1,0 +1,159 @@
+package bench
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeAgyACP returns a fake `agy acp` process. reply receives each request
+// and returns the JSON-RPC response record, or nil to stay silent; closing
+// stdout early is requested by returning a record with "close": true.
+func fakeAgyACP(reply func(method string, request Record) Record) *adapterTestProcess {
+	reader, writer := io.Pipe()
+	stdin := &adapterTestWriter{}
+	process := &adapterTestProcess{stdin: stdin, stdout: reader, stderr: io.NopCloser(strings.NewReader("")),
+		running: true, closeOutput: func() { _ = writer.Close() }}
+	stdin.write = func(p []byte) error {
+		for _, line := range bytes.Split(bytes.TrimSpace(p), []byte("\n")) {
+			var request Record
+			if err := json.Unmarshal(line, &request); err != nil {
+				return err
+			}
+			response := reply(text(request["method"]), request)
+			switch {
+			case response == nil:
+			case response["close"] == true:
+				go func() { _ = writer.Close() }()
+			default:
+				response["jsonrpc"], response["id"] = "2.0", request["id"]
+				go func() { _, _ = writer.Write(adapterTestJSONLine(response)) }()
+			}
+		}
+		return nil
+	}
+	return process
+}
+
+// signedOutAgy answers like the pinned agy 1.5.20 after a successful logout.
+func signedOutAgy(overrides map[string]Record) func(string, Record) Record {
+	return func(method string, _ Record) Record {
+		if response, ok := overrides[method]; ok {
+			if response == nil {
+				return nil
+			}
+			return cloneRecord(response)
+		}
+		switch method {
+		case "initialize":
+			return Record{"result": Record{"protocolVersion": 1}}
+		case "logout":
+			return Record{"result": Record{}}
+		case "session/new":
+			return Record{"error": Record{"code": -32000, "message": "Authentication required"}}
+		}
+		return Record{"error": Record{"code": -32601, "message": "Method not found"}}
+	}
+}
+
+// acpScriptRuntime scripts Exec like scriptedExecRuntime and returns a new
+// fake ACP process for every Spawn.
+type acpScriptRuntime struct {
+	scriptedExecRuntime
+	spawnErr error
+	reply    func(string, Record) Record
+}
+
+func (r *acpScriptRuntime) Spawn(_ context.Context, _ string, argv []string, _ bool) (Process, error) {
+	r.mu.Lock()
+	r.execs = append(r.execs, "spawn:"+strings.Join(argv, " "))
+	r.mu.Unlock()
+	if r.spawnErr != nil {
+		return nil, r.spawnErr
+	}
+	return fakeAgyACP(r.reply), nil
+}
+
+func TestCleanupContainerOAuthVerifiesAntigravitySignOut(t *testing.T) {
+	previous := antigravitySignOutTimeout
+	antigravitySignOutTimeout = 300 * time.Millisecond
+	defer func() { antigravitySignOutTimeout = previous }()
+	const wipe = "rm -rf /home/agent/.config/antigravity /home/agent/.gemini"
+
+	ok := &acpScriptRuntime{scriptedExecRuntime: scriptedExecRuntime{script: cleanupScript(nil, nil)}, reply: signedOutAgy(nil)}
+	if err := cleanupContainerOAuth(ok, "cid", "antigravity", []string{"/opt/agy", "--extra"}); err != nil {
+		t.Fatalf("verified sign-out failed: %v", err)
+	}
+	steps := strings.Join(ok.execs, "\n")
+	want := "spawn:/opt/agy acp --disable-telemetry\nspawn:/opt/agy acp --disable-telemetry\n" + wipe
+	if !strings.HasPrefix(steps, want) || strings.Count(steps, "\n") != 3 {
+		t.Fatalf("sign-out steps:\n%s", steps)
+	}
+
+	for _, tt := range []struct {
+		name      string
+		overrides map[string]Record
+		spawnErr  error
+		want      string
+	}{
+		{"logout error", map[string]Record{"logout": {"error": Record{"code": -32603, "message": "revocation failed"}}}, nil, "Antigravity ACP logout failed: revocation failed"},
+		{"logout timeout", map[string]Record{"logout": nil}, nil, "Antigravity ACP logout timed out"},
+		{"early exit", map[string]Record{"logout": {"close": true}}, nil, "Antigravity ACP closed before replying to logout"},
+		{"still authenticated", map[string]Record{"session/new": {"result": Record{"sessionId": "s1"}}}, nil, "Antigravity session/new succeeded after logout"},
+		{"unexpected session/new error", map[string]Record{"session/new": {"error": Record{"code": -32603, "message": "internal"}}}, nil, "Antigravity session/new after logout returned an unexpected error: internal"},
+		{"spawn fails", nil, errors.New("exec failed"), "start Antigravity ACP sign-out"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runtime := &acpScriptRuntime{scriptedExecRuntime: scriptedExecRuntime{script: cleanupScript(nil, nil)},
+				reply: signedOutAgy(tt.overrides), spawnErr: tt.spawnErr}
+			err := cleanupContainerOAuth(runtime, "cid", "antigravity", nil)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err=%v want %q", err, tt.want)
+			}
+			if !strings.Contains(strings.Join(runtime.execs, "\n"), wipe) {
+				t.Fatal("the wipe must run even when sign-out fails")
+			}
+		})
+	}
+}
+
+func TestRunCampaignAntigravityRecordsVerifiedSignOut(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var mu sync.Mutex
+	var steps []string
+	spy := &antigravitySpyRuntime{runnerTestRuntime: newRunnerTestRuntime(), onSpawn: func(argv []string) Process {
+		mu.Lock()
+		steps = append(steps, "spawn:"+strings.Join(argv, " "))
+		mu.Unlock()
+		return nil
+	}}
+	results, err := RunCampaign(context.Background(), antigravityCampaign(t, false), store, RunOptions{
+		AllowContainerOAuth: true,
+		RuntimeFactory:      func() (Runtime, error) { return spy, nil },
+		OAuthLogin:          func(context.Context, Runtime, string, string, []string, string, func(string)) error { return nil },
+		AdapterFactory: func(Runtime, string, []string, string) AgentAdapter {
+			return antigravityTestAdapter(func(context.Context, string, string, EventHandler, AskHandler) error { return nil })
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleanup := object(results[0]["credential_cleanup"]); cleanup["status"] != "verified" {
+		t.Fatalf("antigravity sign-out must be verified and recorded: %#v", results[0]["credential_cleanup"])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Count(strings.Join(steps, "\n"), "spawn:agy acp --disable-telemetry") != 2 {
+		t.Fatalf("expected logout and verification ACP processes: %q", steps)
+	}
+}

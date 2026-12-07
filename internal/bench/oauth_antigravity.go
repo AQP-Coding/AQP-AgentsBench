@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -274,6 +275,147 @@ func scanOAuthLoginOutput(data []byte, atEOF bool) (int, []byte, error) {
 	return 0, nil, nil
 }
 
+// antigravitySignOutTimeout bounds each ACP reply during sign-out; it leaves
+// room for logout to reach Google. Tests shorten it.
+var antigravitySignOutTimeout = 20 * time.Second
+
+// antigravityACPClient is a minimal JSON-RPC client for one short-lived
+// `agy acp` process used only for sign-out and its verification.
+type antigravityACPClient struct {
+	process  Process
+	waitDone *adapterProcessWatcher
+	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	records  chan Record
+	stop     chan struct{}
+	nextID   int
+}
+
+func startAntigravityACP(ctx context.Context, runtimeHandle Runtime, container, executable string) (*antigravityACPClient, error) {
+	process, err := runtimeHandle.Spawn(ctx, container, []string{executable, "acp", "--disable-telemetry"}, true)
+	if err != nil {
+		return nil, fmt.Errorf("start Antigravity ACP sign-out: %w", err)
+	}
+	if process == nil || process.Stdin() == nil || process.Stdout() == nil {
+		if process != nil {
+			adapterFinishProcess(process, adapterWaitProcess(process))
+		}
+		return nil, errors.New("start Antigravity ACP sign-out: process has no stdin or stdout")
+	}
+	client := &antigravityACPClient{process: process, waitDone: adapterWaitProcess(process), stdin: process.Stdin(),
+		stdout: process.Stdout(), records: make(chan Record), stop: make(chan struct{})}
+	if stderr := process.Stderr(); stderr != nil {
+		go func() { _, _ = io.Copy(io.Discard, stderr) }()
+	}
+	go func() {
+		defer close(client.records)
+		scanner := bufio.NewScanner(client.stdout)
+		scanner.Buffer(make([]byte, 4096), adapterAgyRecordLimit)
+		for scanner.Scan() {
+			var record Record
+			if decodeJSON(scanner.Bytes(), &record) != nil || record == nil {
+				continue
+			}
+			select {
+			case client.records <- record:
+			case <-client.stop:
+				return
+			}
+		}
+	}()
+	return client, nil
+}
+
+// call sends one request and waits for its reply, rejecting agent requests.
+// A closed stream or no reply within antigravitySignOutTimeout is an error.
+func (c *antigravityACPClient) call(method string, params Record) (Record, error) {
+	c.nextID++
+	id := c.nextID
+	if _, err := c.stdin.Write(acpLine(Record{"jsonrpc": "2.0", "id": id, "method": method, "params": params})); err != nil {
+		return nil, fmt.Errorf("Antigravity ACP %s: %w", method, err)
+	}
+	timer := time.NewTimer(antigravitySignOutTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			return nil, fmt.Errorf("Antigravity ACP %s timed out after %s", method, antigravitySignOutTimeout)
+		case record, ok := <-c.records:
+			if !ok {
+				return nil, fmt.Errorf("Antigravity ACP closed before replying to %s", method)
+			}
+			if record["method"] == nil && fmt.Sprint(record["id"]) == fmt.Sprint(id) {
+				return record, nil
+			}
+			if record["method"] != nil && record["id"] != nil {
+				reply := Record{"jsonrpc": "2.0", "id": record["id"], "error": Record{"code": -32601, "message": "Method not found"}}
+				_, _ = c.stdin.Write(acpLine(reply))
+			}
+		}
+	}
+}
+
+// acpLine encodes one JSON-RPC record as a newline-terminated line.
+func acpLine(record Record) []byte {
+	data, _ := json.Marshal(record)
+	return append(data, '\n')
+}
+
+func (c *antigravityACPClient) close() {
+	close(c.stop)
+	_ = c.stdin.Close()
+	adapterFinishProcess(c.process, c.waitDone)
+	_ = c.stdout.Close()
+}
+
+// antigravityACPExchange runs initialize then one request on a fresh process.
+func antigravityACPExchange(ctx context.Context, runtimeHandle Runtime, container, executable, method string, params Record) (Record, error) {
+	client, err := startAntigravityACP(ctx, runtimeHandle, container, executable)
+	if err != nil {
+		return nil, err
+	}
+	defer client.close()
+	initialized, err := client.call("initialize", Record{"protocolVersion": 1, "clientCapabilities": Record{
+		"fs": Record{"readTextFile": false, "writeTextFile": false}, "terminal": false}})
+	if err != nil {
+		return nil, err
+	}
+	if failure := object(initialized["error"]); failure != nil {
+		return nil, fmt.Errorf("Antigravity ACP initialize failed: %s", defaultText(failure, "message", "unknown error"))
+	}
+	return client.call(method, params)
+}
+
+// antigravitySignOut sends ACP logout on a fresh `agy acp` process and checks
+// its reply, then verifies on another process that session/new fails with
+// -32000 "Authentication required". Neither step makes a model call. ACP
+// logout is idempotent when already signed out (agy 1.5.20).
+func antigravitySignOut(ctx context.Context, runtimeHandle Runtime, container string, command []string) error {
+	executable := "agy"
+	if len(command) > 0 {
+		executable = command[0]
+	}
+	logout, err := antigravityACPExchange(ctx, runtimeHandle, container, executable, "logout", Record{})
+	if err != nil {
+		return err
+	}
+	if failure := object(logout["error"]); failure != nil {
+		return fmt.Errorf("Antigravity ACP logout failed: %s", defaultText(failure, "message", "unknown error"))
+	}
+	session, err := antigravityACPExchange(ctx, runtimeHandle, container, executable, "session/new", Record{"cwd": "/workspace", "mcpServers": []any{}})
+	if err != nil {
+		return err
+	}
+	failure := object(session["error"])
+	if failure == nil {
+		return errors.New("Antigravity session/new succeeded after logout; the container is still signed in")
+	}
+	if number(failure["code"]) != -32000 {
+		return fmt.Errorf("Antigravity session/new after logout returned an unexpected error: %s", defaultText(failure, "message", "unknown error"))
+	}
+	return nil
+}
+
 // cleanupContainerOAuth signs out and wipes ephemeral OAuth files inside
 // container /home/agent tmpfs, then verifies the result, before container stop
 // and workspace export. For claude-code it requires `claude auth logout` to
@@ -286,7 +428,7 @@ func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, comman
 	if runtimeHandle == nil || container == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var failures []error
 	run := func(name string, argv []string) (ExecResult, bool) {
@@ -298,6 +440,11 @@ func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, comman
 		return result, true
 	}
 	paths := []string{"/home/agent/.config/antigravity", "/home/agent/.gemini"}
+	if kind == "antigravity" {
+		if err := antigravitySignOut(ctx, runtimeHandle, container, command); err != nil {
+			failures = append(failures, err)
+		}
+	}
 	if kind == "claude-code" {
 		executable := "claude"
 		if len(command) > 0 {
