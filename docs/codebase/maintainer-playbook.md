@@ -12,7 +12,7 @@
 | Gateway or accounting | Count every attempt; no double-counted usage; redact keys | [gateway](../gateway.md) |
 | Docker runtime / harness | Keep UID/GID, dropped caps, no socket or HOME mounts | [security](../security.md) |
 | Evaluation / scoring | Keep hidden tests separate; per-test weights | README scoring section |
-| Persisted format | Keep existing SQLite/JSON/JSONL readable (high risk) | migration notes in `odd/tasks/` |
+| Persisted format | Keep existing SQLite/JSON/JSONL readable (high risk) | migration notes in the PR and `docs/` |
 | New benchmark | Add `benchmarks/<task>/` with README, manifest, verifier that checks real outcomes | none unless schema changes |
 | New image | Add `images/<name>/` with its own dockerignore | [images README](../../images/README.md) |
 

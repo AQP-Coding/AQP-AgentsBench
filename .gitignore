@@ -14,3 +14,6 @@ artifacts/
 bin/
 *.test
 coverage.out
+.archify
+# ODD feature records stay local; specifications live in docs/specs/.
+odd/

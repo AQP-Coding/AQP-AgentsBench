@@ -103,7 +103,7 @@ internal/bench/
 aqp_bench/example/                embedded original CSV/Python task fixtures
 benchmarks/                      campaign inputs and Python verifiers
 docs/                            manifest, agent, gateway, security contracts
-odd/tasks/go-engine-migration.md  migration scope, commits, and evidence
+docs/specs/go-engine-migration.md  migration scope, commits, and evidence
 ```
 
 Run `go test ./...`, `go test -race ./...`, and `go vet ./...` for native checks. Opt into local Docker checks with `AQP_DOCKER_INTEGRATION=1 go test ./internal/bench -run '^TestDockerIntegration' -count=1`; prepare the documented image first, since tests do not pull it. These tests create and clean up only their own containers. Tests use temporary directories and local fixtures; they must not call paid providers, reuse ambient credentials, or launch remote workloads. When changing behavior, add a failing public-boundary test first, then implement and verify. Keep scenario evaluators hidden from agents, validate final observable behavior rather than attempted actions, and keep tests/docs with each behavior change.
@@ -112,4 +112,4 @@ Follow [Go Doc Comments](https://go.dev/doc/comment) for exported production sym
 
 New here? Start with the [Codebase Guide](docs/CODEBASE-GUIDE.md), then read [CONTRIBUTING](CONTRIBUTING.md), the [AI-assisted contribution policy](AI_POLICY.md) and the [contributors list](CONTRIBUTORS.md). Licensed under the [MIT License](LICENSE).
 
-The [migration specification](odd/tasks/go-engine-migration.md) records the Go/Python boundary and verification; the [original specification](odd/tasks/initial-release.md) remains historical context. [Agent integration](docs/agents.md) documents supported protocol surfaces and attribution gaps; [gateway accounting](docs/gateway.md) documents streaming, failures, and limits. Current local chain branches are recorded in the task log. Publishing, pushes, releases, and license selection remain owner decisions; this implementation does not perform them.
+The [migration specification](docs/specs/go-engine-migration.md) records the Go/Python boundary and verification; the [original specification](docs/specs/initial-release.md) remains historical context. [Agent integration](docs/agents.md) documents supported protocol surfaces and attribution gaps; [gateway accounting](docs/gateway.md) documents streaming, failures, and limits. Publishing, pushes, releases, and license selection remain owner decisions; this implementation does not perform them.
