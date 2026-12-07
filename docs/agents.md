@@ -1,7 +1,7 @@
 # Agent and container integration
 
-The adapters implement Pi JSONL RPC, OpenCode v1.2 HTTP, and Antigravity ACP
-(`agy acp`) APIs. Deterministic fixtures prove local protocol behavior. Real
+The adapters implement Pi JSONL RPC, OpenCode v1.2 HTTP, Antigravity ACP
+(`agy acp`), and Claude Code print-mode stream-json (`claude -p`) APIs. Deterministic fixtures prove local protocol behavior. Real
 Pi/OpenCode Docker/agent/model runs remain unverified; Antigravity (`agy 1.5.20`,
 `gemini-4-hydrogen-low` via `--allow-container-oauth`) has a verified `test1`
 live container run (5/5), while `gentle-ai` inside Antigravity containers and
@@ -144,6 +144,26 @@ and `/home/agent/.gemini` before container teardown, and bypass the OpenRouter
 gateway (`cost_usd: null`, `usage_source: "agent_reported"`). See
 [security boundaries](security.md#antigravity-google-ai-pro---allow-container-oauth).
 
+Claude Code runs `claude -p --output-format stream-json --verbose
+--dangerously-skip-permissions --no-session-persistence`, plus `--model <model>`
+when a model is given (passed verbatim; aliases such as `haiku` resolve inside the
+CLI). Extra argv in a manifest `command`, such as `["claude", "--effort", "low"]`,
+precede these flags. The prompt is written to stdin and stdin is closed, so a prompt
+that starts with `-` is never read as a flag. The adapter reads newline-delimited
+events until the final `result` event; a stream that closes without it fails with the
+exit code and stderr. Success is decided by `is_error`, not `subtype`: a run that is
+not logged in reports `subtype: "success"` with `is_error: true` ("Not logged in ·
+Please run /login"). Top-level `assistant` text becomes `message` events; text from
+subagents (non-null `parent_tool_use_id`) is not attributed. The result's `usage`
+becomes an `agent_usage` event with `input_tokens`, `output_tokens`,
+`cached_read_tokens`, `cached_write_tokens`, and `thought_tokens`; `cost_usd` stays
+`null` because `total_cost_usd` is a list-price estimate, not a subscription charge,
+and no token total is invented. Permissions are bypassed, so no dialog reaches the
+human; the container must run as a non-root user. These event shapes were observed
+from local `claude 2.1.332` (one isolated, authorized Team-seat prompt); the adapter
+has not yet run in a container. Running `claude-code` also needs harness isolation
+and container OAuth support from issue #21, so it is not yet usable end to end.
+
 Human callbacks run separately from readers; stop remains observable while a
 callback waits. The CLI owns counting submitted replies. Cancellation stops the
 container, not just the local `docker exec` client. A blocked host callback cannot
@@ -177,7 +197,7 @@ subagent accounting.
 ## Local checks
 
 ```bash
-go test ./internal/bench -run '^(TestPi|TestOpenCode|TestAntigravity|TestDefaultAdapterFactoryKinds|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
+go test ./internal/bench -run '^(TestPi|TestOpenCode|TestAntigravity|TestClaudeCode|TestDefaultAdapterFactory|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
 go test -race ./internal/bench
 AQP_DOCKER_INTEGRATION=1 go test ./internal/bench -run '^TestDockerIntegration' -count=1
 ```
