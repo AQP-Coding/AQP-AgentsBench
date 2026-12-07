@@ -9,7 +9,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const logoCols = 16
+const (
+	logoCols      = 16
+	logoColsLarge = 28
+)
 
 type layout struct {
 	tooSmall       bool
@@ -20,14 +23,25 @@ type layout struct {
 	logoCells      []string
 }
 
-// logoCache holds the rendered logo; it is static for the process.
-var logoCache []string
+// logoCache holds rendered logos by cell width; they are static for the process.
+var logoCache = map[int][]string{}
 
-func headerLogo() []string {
-	if logoCache == nil {
-		logoCache, _ = logoLines(logoCols)
+// headerLogo renders the logo at cols cells (cached).
+func headerLogo(cols int) []string {
+	if cells, ok := logoCache[cols]; ok {
+		return cells
 	}
-	return logoCache
+	cells, _ := logoLines(cols)
+	logoCache[cols] = cells
+	return cells
+}
+
+// logoWidth picks a larger logo when the terminal has room for it.
+func logoWidth(width, height int) int {
+	if width >= 120 && height >= 44 {
+		return logoColsLarge
+	}
+	return logoCols
 }
 
 // lay derives the layout from the terminal size. Wide terminals show the list
@@ -40,7 +54,7 @@ func (m *Model) lay() layout {
 	}
 	l.wide = m.width >= wideWidth
 	l.headerH = 1
-	if cells := headerLogo(); !m.cfg.NoColor && m.width >= 80 && m.height >= 32 && len(cells) > 0 {
+	if cells := headerLogo(logoWidth(m.width, m.height)); !m.cfg.NoColor && m.width >= 80 && m.height >= 32 && len(cells) > 0 {
 		l.logo, l.logoCells, l.headerH = true, cells, len(cells)
 	}
 	l.mainH = m.height - l.headerH - footerHeight
@@ -80,7 +94,8 @@ func (m *Model) refreshDetail() {
 	} else {
 		id = runID(run)
 		if m.cfg.RenderRun != nil {
-			content = m.cfg.RenderRun(run, l.detailW, !m.cfg.NoColor)
+			// One-column gutter after the divider; the report has its own heading.
+			content = indentLines(m.cfg.RenderRun(run, max(l.detailW-2, 10), !m.cfg.NoColor), " ")
 		} else {
 			content = fmt.Sprintf("Run %s\n%s · %s", cleanText(id), cleanText(str(run["task"])), cleanText(str(run["status"])))
 		}
@@ -307,11 +322,6 @@ func plainTable(runs []Record) []string {
 func (m *Model) detailLines(l layout) []string {
 	label := "Report"
 	if m.detailID != "" {
-		id := cleanText(m.detailID)
-		if len(id) > 8 {
-			id = id[:8]
-		}
-		label = "Run " + id
 		if m.detail.TotalLineCount() > m.detail.VisibleLineCount() {
 			label += fmt.Sprintf(" · %d%%", int(m.detail.ScrollPercent()*100))
 		}
@@ -347,6 +357,15 @@ func clampBlock(lines []string, width, height int) string {
 	}
 	for i, line := range lines {
 		lines[i] = truncate(line, width)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// indentLines prefixes every line of text.
+func indentLines(text, prefix string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = prefix + line
 	}
 	return strings.Join(lines, "\n")
 }
