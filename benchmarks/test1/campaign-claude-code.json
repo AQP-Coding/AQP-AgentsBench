@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "limits": {"agent_seconds": 180},
+  "models": ["haiku"],
+  "agents": [{"id": "claude-code", "kind": "claude-code"}],
+  "tasks": [{
+    "id": "csv-report",
+    "prompt": "Read data/numbers.csv and write the integer sum to report.txt, followed by a newline.",
+    "image": "aqp-agentsbench/claude-code-gentle-python:0.1.0",
+    "attachments": [{"source": "numbers.csv", "target": "data/numbers.csv"}],
+    "evaluation": {
+      "files": [{"source": "check.py", "target": "check.py"}],
+      "tests": [
+        {"id": "correct-total", "score": 4, "command": ["python", "/evaluation/check.py", "total"]},
+        {"id": "output-format", "score": 1, "command": ["python", "/evaluation/check.py", "format"]}
+      ]
+    }
+  }]
+}

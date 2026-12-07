@@ -1,7 +1,7 @@
 # Agent and container integration
 
-The adapters implement Pi JSONL RPC, OpenCode v1.2 HTTP, and Antigravity ACP
-(`agy acp`) APIs. Deterministic fixtures prove local protocol behavior. Real
+The adapters implement Pi JSONL RPC, OpenCode v1.2 HTTP, Antigravity ACP
+(`agy acp`), and Claude Code print-mode stream-json (`claude -p`) APIs. Deterministic fixtures prove local protocol behavior. Real
 Pi/OpenCode Docker/agent/model runs remain unverified; Antigravity (`agy 1.5.20`,
 `gemini-4-hydrogen-low` via `--allow-container-oauth`) has a verified `test1`
 live container run (5/5), while `gentle-ai` inside Antigravity containers and
@@ -87,8 +87,23 @@ and [OpenCode provider configuration](https://opencode.ai/docs/providers/) descr
 these custom-provider APIs. [OpenCode precedence](https://opencode.ai/docs/config/)
 puts runtime inline configuration after project configuration.
 
+For `claude-code`, `ConfigureHarness` returns only `HOME=/home/agent`: no gateway
+token and no API key, because the operator signs in inside the container. It rejects
+a staged `.claude/.credentials.json`, a `.claude.json` carrying login state
+(`oauthAccount`) or a Console key (`primaryApiKey`), and a `.claude/settings.json`
+that sets `apiKeyHelper`, `awsAuthRefresh`, or `awsCredentialExport`, routes
+through `env` (any `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `AWS_*`, `GOOGLE_*`,
+`CLOUD_ML_*`, or `VERTEX_*` name, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, or a
+proxy variable), or selects a different `model`. Other Claude Code settings,
+`CLAUDE.md`, skills, and MCP configuration stay as selected. `StageHarness` rejects a
+`.credentials.json` file for every agent kind and treats `accessToken`,
+`refreshToken`, and `primaryApiKey` like the other literal credential fields.
+
 Call `ValidateWorkspace(workspace, kind, model)` before execution to
-reject known repository-level provider/model overrides. Executable plugins may
+reject known repository-level provider/model overrides. For `claude-code` it
+checks `.claude/settings.json`, `.claude/settings.local.json`, and every JSON file
+under `.claude/` with the same settings rules, and project subagents under `.claude/`
+may set `model:` only to `inherit` or the selected model. Executable plugins may
 spawn their own clients, acquire credentials, or alter networking; normal outbound
 egress is NOT a forced-routing firewall. Such harness behavior is unsupported and
 must be audited before comparing runs. Do not claim complete accounting for an
@@ -144,6 +159,33 @@ and `/home/agent/.gemini` before container teardown, and bypass the OpenRouter
 gateway (`cost_usd: null`, `usage_source: "agent_reported"`). See
 [security boundaries](security.md#antigravity-google-ai-pro---allow-container-oauth).
 
+Claude Code runs `claude -p --output-format stream-json --verbose
+--dangerously-skip-permissions --no-session-persistence`, plus `--model <model>`
+when a model is given (passed verbatim; aliases such as `haiku` resolve inside the
+CLI). Extra argv in a manifest `command`, such as `["claude", "--effort", "low"]`,
+precede these flags. The prompt is written to stdin and stdin is closed, so a prompt
+that starts with `-` is never read as a flag. The adapter reads newline-delimited
+events until the final `result` event; a stream that closes without it fails with the
+exit code and stderr. Success is decided by `is_error`, not `subtype`: a run that is
+not logged in reports `subtype: "success"` with `is_error: true` ("Not logged in ·
+Please run /login"). Top-level `assistant` text becomes `message` events; text from
+subagents (non-null `parent_tool_use_id`) is not attributed. The result's `usage`
+becomes an `agent_usage` event with `input_tokens`, `output_tokens`,
+`cached_read_tokens`, `cached_write_tokens`, and `thought_tokens`; `cost_usd` stays
+`null` because `total_cost_usd` is a list-price estimate, not a subscription charge,
+and no token total is invented. Permissions are bypassed, so no dialog reaches the
+human; the container must run as a non-root user. These event shapes were observed
+from local `claude 2.1.332` (one isolated, authorized Team-seat prompt), and one live `test1` container run (`benchmarks/test1/campaign-claude-code.json`, image `aqp-agentsbench/claude-code-gentle-python:0.1.0`, `claude` 2.1.332, model `haiku`, Team seat, `--allow-container-oauth`) completed 5/5 (`agent_seconds` 7.46,
+agent-reported tokens 6 input / 340 output / 60 thinking, `docker_cp` transport).
+Subagent attribution, cancellation in a container, `gentle-ai` in Claude Code
+containers, and other tasks remain unverified. Container runs require explicit
+`--allow-container-oauth`, run `task.setup` before a per-run `claude auth login
+--claudeai` (the operator opens the printed URL and pastes the code), then run
+`claude auth logout`, check `claude auth status --json`, and wipe and check
+`/home/agent/.claude` and `/home/agent/.claude.json` before container teardown. A
+failed step is recorded in `credential_cleanup` and fails the run. See
+[security boundaries](security.md#claude-code-subscription---allow-container-oauth).
+
 Human callbacks run separately from readers; stop remains observable while a
 callback waits. The CLI owns counting submitted replies. Cancellation stops the
 container, not just the local `docker exec` client. A blocked host callback cannot
@@ -177,7 +219,7 @@ subagent accounting.
 ## Local checks
 
 ```bash
-go test ./internal/bench -run '^(TestPi|TestOpenCode|TestAntigravity|TestDefaultAdapterFactoryKinds|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
+go test ./internal/bench -run '^(TestPi|TestOpenCode|TestAntigravity|TestClaudeCode|TestDefaultAdapterFactory|TestDocker|TestHarness|TestPrepareWorkspace|TestCopyFiles)'
 go test -race ./internal/bench
 AQP_DOCKER_INTEGRATION=1 go test ./internal/bench -run '^TestDockerIntegration' -count=1
 ```

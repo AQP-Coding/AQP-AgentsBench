@@ -49,15 +49,16 @@ type RunOptions struct {
 	AdapterFactory func(Runtime, string, []string, string) AgentAdapter
 	// Notify emits operator messages; nil discards them.
 	Notify func(string)
-	// AllowContainerOAuth explicitly opts in to ephemeral per-run Google OAuth
-	// login inside Antigravity containers (required for kind "antigravity").
+	// AllowContainerOAuth explicitly opts in to ephemeral per-run OAuth login
+	// inside agent containers (required for kinds "antigravity" and "claude-code").
 	AllowContainerOAuth bool
 	// OAuthInput supplies operator authorization codes for interactive container
 	// OAuth login; nil defaults to os.Stdin.
 	OAuthInput io.Reader
-	// OAuthLogin overrides the per-run container OAuth login step in tests.
-	// When nil, defaultAntigravityOAuthLogin is used.
-	OAuthLogin func(context.Context, Runtime, string, []string, string, func(string)) error
+	// OAuthLogin overrides the per-run container OAuth login step in tests. It
+	// receives the container, agent kind, agent command, and run ID. When nil,
+	// defaultContainerOAuthLogin is used.
+	OAuthLogin func(context.Context, Runtime, string, string, []string, string, func(string)) error
 }
 
 type runControl struct {
@@ -91,7 +92,7 @@ func RunCampaign(ctx context.Context, campaign Record, store *Store, options Run
 		return nil, errors.New("A campaign store is required")
 	}
 	if campaignNeedsContainerOAuth(campaign) && !options.AllowContainerOAuth {
-		return nil, errors.New(antigravityOAuthOptInError)
+		return nil, errors.New(containerOAuthOptInError)
 	}
 	if campaignNeedsGatewayKey(campaign) && options.APIKey == "" {
 		return nil, errors.New("Supply an explicit OpenRouter API key via the selected environment variable")
@@ -101,14 +102,14 @@ func RunCampaign(ctx context.Context, campaign Record, store *Store, options Run
 	}
 	if options.OAuthLogin == nil {
 		source := newOAuthLineSource(options.OAuthInput)
-		options.OAuthLogin = func(loginCtx context.Context, rt Runtime, cid string, cmd []string, runID string, notify func(string)) error {
-			return defaultAntigravityOAuthLogin(loginCtx, rt, cid, cmd, runID, source, notify)
+		options.OAuthLogin = func(loginCtx context.Context, rt Runtime, cid, kind string, cmd []string, runID string, notify func(string)) error {
+			return defaultContainerOAuthLogin(loginCtx, rt, cid, kind, cmd, runID, source, notify)
 		}
 	}
 	// Serialize interactive container OAuth logins across workers with cancellation support.
 	oauthSem := make(chan struct{}, 1)
 	baseLogin := options.OAuthLogin
-	options.OAuthLogin = func(loginCtx context.Context, rt Runtime, cid string, cmd []string, runID string, notify func(string)) error {
+	options.OAuthLogin = func(loginCtx context.Context, rt Runtime, cid, kind string, cmd []string, runID string, notify func(string)) error {
 		if loginCtx.Err() != nil {
 			return loginCtx.Err()
 		}
@@ -121,7 +122,7 @@ func RunCampaign(ctx context.Context, campaign Record, store *Store, options Run
 		if loginCtx.Err() != nil {
 			return loginCtx.Err()
 		}
-		return baseLogin(loginCtx, rt, cid, cmd, runID, notify)
+		return baseLogin(loginCtx, rt, cid, kind, cmd, runID, notify)
 	}
 	if options.RuntimeFactory == nil {
 		options.RuntimeFactory = func() (Runtime, error) { return NewDockerRuntime() }
@@ -256,7 +257,18 @@ func runCampaignTrial(ctx context.Context, spec Record, campaignID string, store
 	var watcherDone chan struct{}
 	var agentCancel context.CancelFunc
 	agentKind := text(object(spec["agent"])["kind"])
-	gatewayBypassed := agentKind == "antigravity"
+	gatewayBypassed := containerOAuthKind(agentKind)
+	// loginAttempted and the shared once make the watcher and the runner run
+	// one verified container OAuth cleanup per run, and only after a login try.
+	var loginAttempted atomic.Bool
+	var oauthCleanupOnce sync.Once
+	var oauthCleanupErr error
+	runOAuthCleanup := func() error {
+		oauthCleanupOnce.Do(func() {
+			oauthCleanupErr = cleanupContainerOAuth(runtimeHandle, container, agentKind, stringsOf(object(spec["agent"])["command"]))
+		})
+		return oauthCleanupErr
+	}
 	started := time.Now()
 	if dirErr != nil {
 		set("status", "infrastructure_failed")
@@ -334,7 +346,7 @@ func runCampaignTrial(ctx context.Context, spec Record, campaignID string, store
 					var openErr error
 					if gatewayBypassed {
 						if object(spec["limits"])["cost_usd"] != nil {
-							appendWarning("cost_usd limit is not enforced for gateway-bypassed Antigravity OAuth runs.")
+							appendWarning("cost_usd limit is not enforced for gateway-bypassed " + containerOAuthLabel(agentKind) + " OAuth runs.")
 						}
 					} else {
 						cost, hasCost := object(spec["limits"])["cost_usd"]
@@ -378,10 +390,14 @@ func runCampaignTrial(ctx context.Context, spec Record, campaignID string, store
 								var agentCtx context.Context
 								agentCtx, agentCancel = context.WithCancel(ctx)
 								watcherDone = make(chan struct{})
+								beforeStop := func() {
+									if loginAttempted.Load() {
+										_ = runOAuthCleanup()
+									}
+								}
 								go watchRun(agentCtx, agentCancel, ctx, runtimeHandle, container, identifier, store,
-									timeline, spec, gateway, control, finished, watcherDone, result, &resultMu, secrets)
+									timeline, spec, gateway, control, finished, watcherDone, result, &resultMu, secrets, beforeStop)
 								setupFailed := false
-								oauthAttempted := false
 								for _, commandValue := range array(object(spec["task"])["setup"]) {
 									if control.stopping.Load() {
 										break
@@ -412,8 +428,8 @@ func runCampaignTrial(ctx context.Context, spec Record, campaignID string, store
 								} else {
 									if gatewayBypassed {
 										// Hardening control #2: run per-run OAuth login only after untrusted task.setup completes.
-										oauthAttempted = true
-										loginErr := options.OAuthLogin(agentCtx, runtimeHandle, container, stringsOf(object(spec["agent"])["command"]), identifier, options.Notify)
+										loginAttempted.Store(true)
+										loginErr := options.OAuthLogin(agentCtx, runtimeHandle, container, agentKind, stringsOf(object(spec["agent"])["command"]), identifier, options.Notify)
 										if ctx.Err() != nil || stopRequested(store, identifier) {
 											control.stop("manual_stop")
 										}
@@ -474,10 +490,17 @@ func runCampaignTrial(ctx context.Context, spec Record, campaignID string, store
 										set("status", "completed")
 									}
 								}
-								if oauthAttempted {
-									// Hardening control #3: wipe ephemeral container OAuth files whenever login
-									// was attempted (including login failure or stop), before stop/export/removal.
-									cleanupAntigravityCredentials(runtimeHandle, container)
+								var credentialErr error
+								if loginAttempted.Load() {
+									// Hardening control #3: sign out and wipe ephemeral container OAuth files
+									// whenever login was attempted (including login failure or stop), before
+									// stop/export/removal, and record the verified outcome.
+									credentialErr = runOAuthCleanup()
+									if credentialErr != nil {
+										set("credential_cleanup", Record{"status": "failed", "error": credentialErr.Error()})
+									} else {
+										set("credential_cleanup", Record{"status": "verified"})
+									}
 								}
 								finish()
 								if agentCancel != nil {
@@ -551,6 +574,12 @@ func runCampaignTrial(ctx context.Context, spec Record, campaignID string, store
 									if _, diffErr := WriteDiff(before, workspace, filepath.Join(directory, "changes.diff"), filepath.Join(directory, "baseline")); diffErr != nil {
 										set("diff_error", diffErr.Error())
 									}
+								}
+								if credentialErr != nil {
+									// An unverified sign-out may leave a live token: fail the run after
+									// evaluation so its score stays visible but leaves aggregates.
+									set("status", "infrastructure_failed")
+									set("infrastructure_incidents", true)
 								}
 							}
 						}
@@ -636,7 +665,7 @@ func runCampaignTrial(ctx context.Context, spec Record, campaignID string, store
 }
 
 func watchRun(agentCtx context.Context, cancel context.CancelFunc, campaignCtx context.Context, runtimeHandle Runtime, container, identifier string,
-	store *Store, timeline *Timeline, spec Record, gateway *RunGateway, control *runControl, finished <-chan struct{}, done chan<- struct{}, result Record, resultMu *sync.Mutex, secrets []string) {
+	store *Store, timeline *Timeline, spec Record, gateway *RunGateway, control *runControl, finished <-chan struct{}, done chan<- struct{}, result Record, resultMu *sync.Mutex, secrets []string, beforeStop func()) {
 	defer close(done)
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -662,6 +691,12 @@ func watchRun(agentCtx context.Context, cancel context.CancelFunc, campaignCtx c
 			}
 			if stop && !stopSent {
 				control.stop(reason)
+				// Sign out and wipe container OAuth state while the container still
+				// runs; after Stop these commands can no longer execute. Ctrl+C also
+				// cancels the agent directly, so that path may stop the container first.
+				if beforeStop != nil {
+					beforeStop()
+				}
 				cancel()
 				stopSent = true
 				if err := runtimeHandle.Stop(context.Background(), container); err != nil {
@@ -743,6 +778,8 @@ func defaultAdapterFactory(runtimeHandle Runtime, container string, command []st
 		return NewOpenCodeAdapter(runtimeHandle, container, command)
 	case "antigravity":
 		return NewAntigravityAdapter(runtimeHandle, container, command)
+	case "claude-code":
+		return NewClaudeCodeAdapter(runtimeHandle, container, command)
 	default:
 		return nil
 	}
