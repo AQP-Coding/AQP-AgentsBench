@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,12 +12,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/AQP-Coding/AQP-AgentsBench/internal/tui"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
 )
 
 // cliProgram keeps usage and error prefixes consistent across command entry points.
 const cliProgram = "aqp-bench"
 
-var cliCommands = []string{"validate", "run", "demo", "list", "show", "stop", "questions", "answer", "rerun", "dashboard"}
+var cliCommands = []string{"validate", "run", "demo", "list", "show", "stop", "questions", "answer", "rerun", "dashboard", "tui"}
 
 // Match argparse's negative-number positional syntax, not arbitrary dash-prefixed text.
 var cliNegativeNumber = regexp.MustCompile(`^-(?:[0-9]+|[0-9]*\.[0-9]+)$`)
@@ -62,6 +68,8 @@ func commandUsage(command string) string {
 		return "aqp-bench dashboard [-h] [--port PORT] [--api-key-env API_KEY_ENV] [--enable-launch]"
 	case "demo", "list":
 		return "aqp-bench " + command + " [-h] [--json]"
+	case "tui":
+		return "aqp-bench tui [-h]"
 	default:
 		return "aqp-bench " + command + " [-h]"
 	}
@@ -71,7 +79,7 @@ func rootHelp() string {
 	return "usage: " + cliProgram + " [-h] [--artifacts ARTIFACTS] {" + strings.Join(cliCommands, ",") + "} ...\n\n" +
 		"Local coding-agent benchmarks; Linux x86_64\n\n" +
 		"positional arguments:\n" +
-		"  {validate,run,demo,list,show,stop,questions,answer,rerun,dashboard}\n" +
+		"  {validate,run,demo,list,show,stop,questions,answer,rerun,dashboard,tui}\n" +
 		"    validate            Validate a campaign without model calls or Docker\n" +
 		"    run                 Run a campaign; requires prepared Docker images and an explicit API key\n" +
 		"    demo                Offline simulation: mock provider and trusted local execution, no Docker or paid calls\n" +
@@ -81,7 +89,8 @@ func rootHelp() string {
 		"    questions           Show pending human requests and complete choice metadata\n" +
 		"    answer              Submit one human reply; structured question replies use JSON\n" +
 		"    rerun               Explicitly rerun a retained definition as a new linked run\n" +
-		"    dashboard           Serve loopback-only live monitoring; read-only unless launch is opted in\n\n" +
+		"    dashboard           Serve loopback-only live monitoring; read-only unless launch is opted in\n" +
+		"    tui                 Interactive terminal UI for retained runs; needs an interactive terminal\n\n" +
 		"options:\n" +
 		"  -h, --help            show this help message and exit\n" +
 		"  --artifacts ARTIFACTS Local persistent artifact directory\n"
@@ -91,7 +100,7 @@ func commandHelp(command string) string {
 	usage := commandUsage(command)
 	common := "usage: " + usage + "\n\n"
 	options := "  -h, --help            show this help message and exit\n"
-	if command != "dashboard" {
+	if command != "dashboard" && command != "tui" {
 		options += "  --json                Print the stored JSON instead of human-readable text\n"
 	}
 	switch command {
@@ -115,6 +124,8 @@ func commandHelp(command string) string {
 		return common + "Explicitly rerun a retained definition as a new linked run\n\npositional arguments:\n  run_id\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n  --allow-container-oauth\n                        Opt in to ephemeral per-run OAuth login inside Antigravity and Claude Code containers\n"
 	case "dashboard":
 		return common + "Serve loopback-only live monitoring; read-only unless launch is opted in\n\noptions:\n" + options + "  --port PORT\n  --api-key-env API_KEY_ENV\n                        Environment variable containing the gateway key resolved server-side for launches\n  --enable-launch\n                        Opt in to POST /api/launch and bounded server-owned background runs\n"
+	case "tui":
+		return common + "Interactive terminal UI for retained runs: list, filter and read reports with live refresh. Needs an interactive terminal; use --artifacts before the command to choose the store.\n\noptions:\n" + options
 	default:
 		return rootHelp()
 	}
@@ -222,6 +233,8 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 				allowed = []string{"--run-id", "--json"}
 			case "dashboard":
 				allowed = []string{"--port", "--api-key-env", "--enable-launch"}
+			case "tui":
+				allowed = []string{}
 			default:
 				allowed = []string{"--json"}
 			}
@@ -235,7 +248,7 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 				parsed.enableLaunch = true
 				continue
 			}
-			if parsed.command != "dashboard" && token == "--json" {
+			if parsed.command != "dashboard" && parsed.command != "tui" && token == "--json" {
 				parsed.json = true
 				continue
 			}
@@ -429,6 +442,20 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		return 1
+	case "tui":
+		if !tuiTerminal(stdout) {
+			fmt.Fprintln(stderr, "Error: aqp-bench tui needs an interactive terminal; use aqp-bench list or aqp-bench show instead")
+			return 2
+		}
+		store, storeErr := NewStore(parsed.artifacts)
+		if storeErr != nil {
+			return writeError(storeErr)
+		}
+		defer store.Close()
+		if tuiErr := runTUI(ctx, store, parsed.artifacts, os.Stdin, stdout); tuiErr != nil {
+			return writeError(tuiErr)
+		}
+		return 0
 	case "list", "questions", "dashboard":
 		store, storeErr := NewStore(parsed.artifacts)
 		if storeErr != nil {
@@ -749,4 +776,56 @@ func resolveRunID(store *Store, id string) (string, error) {
 	default:
 		return "", fmt.Errorf("Run ID %s matches %d runs; use more characters", id, len(matches))
 	}
+}
+
+// tuiTerminal reports whether both stdin and the command's stdout are
+// interactive terminals; the TUI cannot run on pipes or files.
+func tuiTerminal(stdout io.Writer) bool {
+	file, ok := stdout.(*os.File)
+	return ok && term.IsTerminal(file.Fd()) && term.IsTerminal(os.Stdin.Fd())
+}
+
+// runTUI starts the terminal UI on an open store. Package tui cannot import
+// bench (bench starts it), so the shared readable renderer reaches it through
+// the exported TUIRenderRun and TUIRunTable adapters below.
+func runTUI(ctx context.Context, store *Store, artifacts string, in io.Reader, out io.Writer) error {
+	return tui.Run(ctx, tui.Config{
+		Source:    store,
+		Artifacts: artifacts,
+		RunTable:  TUIRunTable,
+		RenderRun: TUIRenderRun,
+		NoColor:   os.Getenv("NO_COLOR") != "",
+	}, in, out)
+}
+
+// tuiBuffer collects rendered text and reports the pane width to the renderer.
+type tuiBuffer struct {
+	bytes.Buffer
+	width int
+}
+
+func (b *tuiBuffer) Width() int { return b.width }
+
+// TUIRenderRun renders the readable run report (the text `aqp-bench show`
+// prints) fitted to width. With color, styles are kept for the TUI to
+// downsample to the terminal profile; without, the text is plain.
+func TUIRenderRun(run Record, width int, color bool) string {
+	buffer := &tuiBuffer{width: width}
+	profile := colorprofile.NoTTY
+	if color {
+		profile = colorprofile.TrueColor
+	}
+	renderRun(&colorprofile.Writer{Forward: buffer, Profile: profile}, run)
+	return buffer.String()
+}
+
+// TUIRunTable renders runs as the shared runs table fitted to width and
+// returns its lines: top border, header, separator, one line per run, bottom
+// border.
+func TUIRunTable(runs []Record, width int, color bool) []string {
+	rendered := runTable(runs, width)
+	if !color {
+		rendered = ansi.Strip(rendered)
+	}
+	return strings.Split(rendered, "\n")
 }
