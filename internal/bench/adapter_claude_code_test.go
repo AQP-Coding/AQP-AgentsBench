@@ -102,14 +102,14 @@ func TestClaudeCodeAdapterRunsPrintModeAndReportsUsage(t *testing.T) {
 	var usage Record
 	for _, event := range events {
 		kinds = append(kinds, text(event["type"]))
-		if event["type"] == "message" && event["text"] != "DONE" {
-			t.Fatalf("only main-agent text is a message: %v", event)
+		if event["type"] == "message" && event["text"] == "child text" && (event["agent_id"] != "toolu_child" || event["parent_id"] != "main") {
+			t.Fatalf("subagent text must be attributed to its subagent: %v", event)
 		}
 		if event["type"] == "agent_usage" {
 			usage = event
 		}
 	}
-	if strings.Join(kinds, ",") != "agent_start,message,agent_usage,agent_end" {
+	if strings.Join(kinds, ",") != "agent_start,tool_call,tool_result,message,message,agent_usage,agent_end" {
 		t.Fatalf("events=%v", kinds)
 	}
 	for key, value := range map[string]float64{"input_tokens": 4, "output_tokens": 149, "cached_read_tokens": 37867, "cached_write_tokens": 13482, "thought_tokens": 0} {
@@ -204,5 +204,55 @@ func TestClaudeCodeAdapterCancellationStopsContainerAndReturnsNil(t *testing.T) 
 func TestDefaultAdapterFactorySelectsClaudeCode(t *testing.T) {
 	if _, ok := defaultAdapterFactory(&adapterTestRuntime{}, "cid", nil, "claude-code").(*ClaudeCodeAdapter); !ok {
 		t.Fatal("claude-code kind must select the Claude Code adapter")
+	}
+}
+
+func TestClaudeCodeAdapterRecordsThinkingToolCallsAndResults(t *testing.T) {
+	long := strings.Repeat("x", adapterEventTextLimit+500)
+	process := claudeProcess(t, "",
+		claudeInit(),
+		claudeAssistant(nil,
+			Record{"type": "thinking", "thinking": "Need to write the file first."},
+			Record{"type": "tool_use", "id": "toolu_1", "name": "Write", "input": Record{"file_path": "hello.txt", "content": "hi"}}),
+		Record{"type": "user", "parent_tool_use_id": nil, "message": Record{"content": []any{
+			Record{"type": "tool_result", "tool_use_id": "toolu_1", "content": "File created"}}}},
+		claudeAssistant(nil, Record{"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": Record{"command": "cat missing"}}),
+		Record{"type": "user", "message": Record{"content": []any{
+			Record{"type": "tool_result", "tool_use_id": "toolu_2", "is_error": true, "content": []any{Record{"type": "text", "text": long}}}}}},
+		claudeAssistant(nil, Record{"type": "text", "text": "DONE"}),
+		claudeResult(false, "DONE"),
+	)
+	_, events, err := runClaude(t, context.Background(), process, nil, "haiku")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	byKind := map[string][]Record{}
+	for _, event := range events {
+		kind := text(event["type"])
+		kinds = append(kinds, kind)
+		byKind[kind] = append(byKind[kind], event)
+	}
+	if got := strings.Join(kinds, ","); got != "agent_start,thinking,tool_call,tool_result,tool_call,tool_result,message,agent_usage,agent_end" {
+		t.Fatalf("events=%s", got)
+	}
+	if byKind["thinking"][0]["text"] != "Need to write the file first." {
+		t.Fatal(byKind["thinking"][0])
+	}
+	call := byKind["tool_call"][0]
+	if call["tool_id"] != "toolu_1" || call["name"] != "Write" || !strings.Contains(text(call["input"]), `"file_path":"hello.txt"`) {
+		t.Fatalf("tool call: %v", call)
+	}
+	ok, failed := byKind["tool_result"][0], byKind["tool_result"][1]
+	if ok["tool_id"] != "toolu_1" || ok["status"] != "ok" || ok["output"] != "File created" {
+		t.Fatalf("tool result: %v", ok)
+	}
+	if failed["status"] != "error" || failed["truncated"] != true || len(text(failed["output"])) != adapterEventTextLimit {
+		t.Fatalf("failed result must be marked and truncated: status=%v truncated=%v len=%d", failed["status"], failed["truncated"], len(text(failed["output"])))
+	}
+	for _, event := range events {
+		if event["agent_id"] != "main" {
+			t.Fatalf("top-level events belong to main: %v", event)
+		}
 	}
 }

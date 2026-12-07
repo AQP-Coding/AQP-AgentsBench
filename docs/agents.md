@@ -172,8 +172,12 @@ that starts with `-` is never read as a flag. The adapter reads newline-delimite
 events until the final `result` event; a stream that closes without it fails with the
 exit code and stderr. Success is decided by `is_error`, not `subtype`: a run that is
 not logged in reports `subtype: "success"` with `is_error: true` ("Not logged in ·
-Please run /login"). Top-level `assistant` text becomes `message` events; text from
-subagents (non-null `parent_tool_use_id`) is not attributed. The result's `usage`
+Please run /login"). Assistant text becomes `message` events, `thinking` blocks become
+`thinking` events, `tool_use` blocks become `tool_call` events (tool ID, name,
+compact JSON input), and `tool_result` blocks become `tool_result` events
+(`status` `ok` or `error`, text output). Records with a `parent_tool_use_id`
+belong to a subagent and are attributed to that ID, nested under `main`. Each text
+field is capped at 4,000 bytes and marked `truncated` when shortened. The result's `usage`
 becomes an `agent_usage` event with `input_tokens`, `output_tokens`,
 `cached_read_tokens`, `cached_write_tokens`, and `thought_tokens`; `cost_usd` stays
 `null` because `total_cost_usd` is a list-price estimate, not a subscription charge,
@@ -194,6 +198,17 @@ Human callbacks run separately from readers; stop remains observable while a
 callback waits. The CLI owns counting submitted replies. Cancellation stops the
 container, not just the local `docker exec` client. A blocked host callback cannot
 be forcibly killed and must respect the enclosing CLI's cancellation lifecycle.
+
+## Activity events
+
+Besides the lifecycle events (`agent_start`, `agent_end`, `agent_usage`), adapters
+record the agent's visible activity for the live agent view: `message` (`text`),
+`thinking` (`text`), `tool_call` (`tool_id`, `name`, `input`), and `tool_result`
+(`tool_id`, `status` `ok` or `error`, `output`). Each event carries `agent_id` and
+`parent_id`, and text fields are capped at 4,000 bytes (`truncated: true` when
+shortened). An adapter records only what its agent actually reports; an agent that
+exposes no reasoning has no `thinking` events. Claude Code emits all four; the
+other adapters are being extended (issue #31).
 
 ## Attribution and measurement limits
 
