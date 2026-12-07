@@ -534,10 +534,20 @@ func writeLaunchManifest(manifestPath, tempRoot, model string) (campaign Record,
 	return campaign, dir, nil
 }
 
-// hostPathPattern matches absolute POSIX and Windows paths in free text. A path
-// must start at a word boundary-like position so URLs ("https://host/x") and
-// provider/model IDs are kept.
-var hostPathPattern = regexp.MustCompile(`(^|[\s"'(=\[])(/[^\s"'()\[\]:]+|[A-Za-z]:\\[^\s"'()\[\]]+)`)
+// hostPathPatterns match host filesystem paths in free text, applied in order:
+// file:// URLs, UNC shares, Windows drive paths (either slash), relative ./, ../
+// and ~/ paths, then absolute POSIX paths. A POSIX path must start after a
+// separator (start, space, quote, bracket, =, comma, or colon) and must not start
+// with "//", so web URLs ("https://host/x") and provider/model IDs are kept; it
+// continues across spaces while the next word still contains a slash, so a path
+// with spaces is hidden whole (at the cost of also hiding "and/or"-style words).
+var hostPathPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`file://[^\s"'()\[\],]+`),
+	regexp.MustCompile(`\\\\[^\s"'()\[\],]+`),
+	regexp.MustCompile(`\b[A-Za-z]:[\\/][^\s"'()\[\],]+`),
+	regexp.MustCompile(`(^|[\s"'(=\[,:])((?:\.{1,2}|~)/[^\s"'()\[\],:]+)`),
+	regexp.MustCompile(`(^|[\s"'(=\[,:])(/[^/\s"'()\[\],:][^\s"'()\[\],:]*(?: [^\s"'()\[\],:/]*/[^\s"'()\[\],:]*)*)`),
+}
 
 // sanitizeLaunchError redacts the resolved credential through Redact, hides host
 // filesystem paths, and caps the message.
@@ -545,7 +555,13 @@ func sanitizeLaunchError(message, apiKey string) string {
 	if redacted, ok := Redact(message, []string{apiKey}).(string); ok {
 		message = redacted
 	}
-	message = hostPathPattern.ReplaceAllString(message, "${1}[path]")
+	for i, pattern := range hostPathPatterns {
+		if i < 3 {
+			message = pattern.ReplaceAllString(message, "[path]")
+		} else {
+			message = pattern.ReplaceAllString(message, "${1}[path]")
+		}
+	}
 	if utf8.RuneCountInString(message) > launchErrorLimit {
 		message = string([]rune(message)[:launchErrorLimit])
 	}

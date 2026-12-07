@@ -860,6 +860,15 @@ func TestSanitizeLaunchError(t *testing.T) {
 		{"windows path", `cannot read C:\Users\bob\AppData\x.json`, []string{`C:\Users`, "bob"}, "[path]"},
 		{"plain text kept", "gateway returned 500 for original/model", nil, "original/model"},
 		{"url kept", "GET https://openrouter.ai/api/v1 failed", nil, "https://openrouter.ai/api/v1"},
+		{"no space after colon", "stat:/home/u/a/b: missing", []string{"/home/u"}, "[path]"},
+		{"after comma", "tried a,/home/u/x", []string{"/home/u"}, "[path]"},
+		{"windows forward slashes", "open C:/Users/bob/x.json", []string{"C:/Users", "bob"}, "[path]"},
+		{"unc share", `read \\srv\share\secret.txt failed`, []string{`srv\share`, "secret.txt"}, "[path]"},
+		{"file url", "load file:///home/u/x.json", []string{"/home/u"}, "[path]"},
+		{"relative path", "open ./rel/dir/x.json", []string{"rel/dir"}, "[path]"},
+		{"home tilde", "open ~/aqp/artifacts", []string{"~/aqp", "artifacts"}, "[path]"},
+		{"path with spaces", "open /home/my user/a b/c: denied", []string{"/home/my", "user/a", "a b/c"}, "[path]"},
+		{"model id kept", "model openai/gpt-4o rejected", nil, "openai/gpt-4o"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := sanitizeLaunchError(tt.in, secret)
