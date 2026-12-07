@@ -6,7 +6,7 @@ Local, outcome-based coding-agent benchmarks for **Linux x86_64**. Run task matr
 
 ## Quick start: no model key, Docker, or paid calls
 
-Requires Go 1.25 or later. The retained offline Python verifier also requires host Python 3.11 or later. From the repository root:
+Requires Go 1.26 or later. The retained offline Python verifier also requires host Python 3.11 or later. From the repository root:
 
 ```bash
 go run ./cmd/aqp-bench --artifacts /tmp/aqp-demo demo
