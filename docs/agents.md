@@ -176,8 +176,12 @@ becomes an `agent_usage` event with `input_tokens`, `output_tokens`,
 and no token total is invented. Permissions are bypassed, so no dialog reaches the
 human; the container must run as a non-root user. These event shapes were observed
 from local `claude 2.1.332` (one isolated, authorized Team-seat prompt); the adapter
-has not yet run in a container. Running `claude-code` also needs harness isolation
-and container OAuth support from issue #21, so it is not yet usable end to end.
+has not yet run in a container. Container runs require explicit
+`--allow-container-oauth`, run `task.setup` before a per-run `claude auth login
+--claudeai` (the operator opens the printed URL and pastes the code), then run
+`claude auth logout` and wipe `/home/agent/.claude` and `/home/agent/.claude.json`
+before container teardown. See
+[security boundaries](security.md#claude-code-subscription---allow-container-oauth).
 
 Human callbacks run separately from readers; stop remains observable while a
 callback waits. The CLI owns counting submitted replies. Cancellation stops the

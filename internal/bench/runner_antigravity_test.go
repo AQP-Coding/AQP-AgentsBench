@@ -176,7 +176,7 @@ func TestRunCampaignAntigravityLoginFailureSkipsAgentAndEvaluation(t *testing.T)
 	results, err := RunCampaign(context.Background(), antigravityCampaign(t, false), store, RunOptions{
 		AllowContainerOAuth: true,
 		RuntimeFactory:      func() (Runtime, error) { return newRunnerTestRuntime(), nil },
-		OAuthLogin: func(context.Context, Runtime, string, []string, string, func(string)) error {
+		OAuthLogin: func(context.Context, Runtime, string, string, []string, string, func(string)) error {
 			return io.ErrUnexpectedEOF
 		},
 		AdapterFactory: func(Runtime, string, []string, string) AgentAdapter {
@@ -338,7 +338,7 @@ func TestRunCampaignAntigravityStopDuringLoginMarksIncompleteAndWipesCreds(t *te
 	results, err := RunCampaign(context.Background(), antigravityCampaign(t, false), store, RunOptions{
 		AllowContainerOAuth: true,
 		RuntimeFactory:      func() (Runtime, error) { return rt, nil },
-		OAuthLogin: func(_ context.Context, _ Runtime, _ string, _ []string, runID string, _ func(string)) error {
+		OAuthLogin: func(_ context.Context, _ Runtime, _ string, _ string, _ []string, runID string, _ func(string)) error {
 			return store.Stop(runID)
 		},
 		AdapterFactory: func(Runtime, string, []string, string) AgentAdapter {
@@ -377,7 +377,7 @@ func TestRunCampaignAntigravityCancelUnblocksQueuedOAuthWorker(t *testing.T) {
 		results, _ := RunCampaign(ctx, campaign, store, RunOptions{
 			AllowContainerOAuth: true,
 			RuntimeFactory:      func() (Runtime, error) { return newRunnerTestRuntime(), nil },
-			OAuthLogin: func(loginCtx context.Context, _ Runtime, _ string, _ []string, _ string, _ func(string)) error {
+			OAuthLogin: func(loginCtx context.Context, _ Runtime, _ string, _ string, _ []string, _ string, _ func(string)) error {
 				mu.Lock()
 				calls++
 				mu.Unlock()

@@ -4,10 +4,11 @@
 upstream and records observed token counts and billed cost. It uses Go net/http;
 unit tests use loopback providers, and the opt-in Docker probe reaches the actual
 Go gateway from a container while keeping the upstream local and mocked.
-Antigravity OAuth runs (`--allow-container-oauth`) bypass this gateway, record
+Antigravity and Claude Code OAuth runs (`--allow-container-oauth`) bypass this gateway, record
 `gateway_bypassed: true` with `usage_source: "agent_reported"`, keep
 `cost_usd: null` and `accounting_complete: false`, and do not enforce
-`limits.cost_usd`; see [security boundaries](security.md#antigravity-google-ai-pro---allow-container-oauth).
+`limits.cost_usd`; see security boundaries for [Antigravity](security.md#antigravity-google-ai-pro---allow-container-oauth)
+and [Claude Code](security.md#claude-code-subscription---allow-container-oauth).
 
 ## Quick path
 
