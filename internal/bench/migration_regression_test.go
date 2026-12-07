@@ -37,7 +37,7 @@ func TestIndependentCLIQuestionOrder(t *testing.T) {
 		ids = append(ids, q)
 	}
 	var out, stderr bytes.Buffer
-	if code := CLI(context.Background(), []string{"--artifacts", s.Root, "questions"}, &out, &stderr); code != 0 {
+	if code := CLI(context.Background(), []string{"--artifacts", s.Root, "questions", "--json"}, &out, &stderr); code != 0 {
 		t.Fatalf("code %d: %s", code, &stderr)
 	}
 	var got []Record
