@@ -175,8 +175,10 @@ becomes an `agent_usage` event with `input_tokens`, `output_tokens`,
 `null` because `total_cost_usd` is a list-price estimate, not a subscription charge,
 and no token total is invented. Permissions are bypassed, so no dialog reaches the
 human; the container must run as a non-root user. These event shapes were observed
-from local `claude 2.1.332` (one isolated, authorized Team-seat prompt); the adapter
-has not yet run in a container. Container runs require explicit
+from local `claude 2.1.332` (one isolated, authorized Team-seat prompt), and one live `test1` container run (`benchmarks/test1/campaign-claude-code.json`, image `aqp-agentsbench/claude-code-gentle-python:0.1.0`, `claude` 2.1.332, model `haiku`, Team seat, `--allow-container-oauth`) completed 5/5 (`agent_seconds` 7.46,
+agent-reported tokens 6 input / 340 output / 60 thinking, `docker_cp` transport).
+Subagent attribution, cancellation in a container, `gentle-ai` in Claude Code
+containers, and other tasks remain unverified. Container runs require explicit
 `--allow-container-oauth`, run `task.setup` before a per-run `claude auth login
 --claudeai` (the operator opens the printed URL and pastes the code), then run
 `claude auth logout`, check `claude auth status --json`, and wipe and check
