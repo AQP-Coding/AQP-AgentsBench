@@ -641,3 +641,161 @@ func TestOpenCodeCancellationStopsContainerWhileAskWaits(t *testing.T) {
 		t.Fatalf("container stop calls = %d, want 1", stops)
 	}
 }
+
+func TestPiAdapterRecordsActivityFromStreamRecords(t *testing.T) {
+	long := strings.Repeat("x", adapterEventTextLimit+10)
+	process := adapterTestPiProcess(t, "", 0, func(line []byte, output *io.PipeWriter) error {
+		var message Record
+		if err := json.Unmarshal(bytes.TrimSpace(line), &message); err != nil {
+			return err
+		}
+		if message["type"] != "prompt" {
+			return nil
+		}
+		records := []Record{
+			{"type": "message_update", "assistantMessageEvent": Record{"type": "thinking_delta", "delta": "hmm"}},
+			{"type": "message_update", "assistantMessageEvent": Record{"type": "text_delta", "delta": "hello"}},
+			{"type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": Record{"command": "ls"}},
+			{"type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash", "isError": false, "result": Record{"content": []any{Record{"type": "text", "text": "a.txt"}}}},
+			{"type": "tool_execution_start", "toolCallId": "t2", "toolName": "read", "args": Record{"path": "x"}},
+			{"type": "tool_execution_end", "toolCallId": "t2", "toolName": "read", "isError": true, "result": Record{"content": []any{Record{"type": "text", "text": long}}}},
+			{"type": "agent_end"},
+			{"type": "agent_settled"},
+		}
+		go func() {
+			for _, record := range records {
+				if _, err := output.Write(adapterTestJSONLine(record)); err != nil {
+					return
+				}
+			}
+		}()
+		return nil
+	})
+	var events []Record
+	var mu sync.Mutex
+	err := NewPiAdapter(&adapterTestRuntime{process: process}, "cid", nil).Run(context.Background(), "p", "m", func(e Record) { mu.Lock(); events = append(events, e); mu.Unlock() }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var got []Record
+	for _, e := range events {
+		if e["type"] != "agent_start" && e["type"] != "agent_end" {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 6 {
+		t.Fatalf("unexpected activity events: %#v", got)
+	}
+	check := func(i int, kind string) Record {
+		t.Helper()
+		if got[i]["type"] != kind || got[i]["agent_id"] != "main" {
+			t.Fatalf("event %d = %#v, want %s from main", i, got[i], kind)
+		}
+		return got[i]
+	}
+	if e := check(0, "thinking"); e["text"] != "hmm" || e["partial"] != true {
+		t.Fatalf("thinking = %#v", e)
+	}
+	if e := check(1, "message"); e["text"] != "hello" || e["partial"] != true {
+		t.Fatalf("message = %#v", e)
+	}
+	if e := check(2, "tool_call"); e["tool_id"] != "t1" || e["name"] != "bash" || e["input"] != `{"command":"ls"}` {
+		t.Fatalf("tool_call = %#v", e)
+	}
+	if e := check(3, "tool_result"); e["tool_id"] != "t1" || e["status"] != "ok" || e["output"] != "a.txt" {
+		t.Fatalf("tool_result = %#v", e)
+	}
+	check(4, "tool_call")
+	if e := check(5, "tool_result"); e["status"] != "error" || e["truncated"] != true || len(text(e["output"])) != adapterEventTextLimit {
+		t.Fatalf("error tool_result = %#v", e)
+	}
+}
+
+func TestOpenCodeAdapterRecordsActivityFromPartEvents(t *testing.T) {
+	const password = "not-a-real-secret"
+	asked := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/global/health":
+			_, _ = io.WriteString(w, `{"healthy":true,"version":"1.2.27"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/session":
+			_, _ = io.WriteString(w, `{"id":"s1"}`)
+		case r.URL.Path == "/event":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher, _ := w.(http.Flusher)
+			flusher.Flush()
+			for _, data := range []string{
+				`{"type":"session.created","properties":{"info":{"id":"c1","parentID":"s1"}}}`,
+				`{"type":"message.part.updated","properties":{"delta":"hi","part":{"id":"p1","sessionID":"s1","type":"text","text":"hi"}}}`,
+				`{"type":"message.part.updated","properties":{"delta":"think","part":{"id":"p2","sessionID":"s1","type":"reasoning","text":"think"}}}`,
+				`{"type":"message.part.updated","properties":{"part":{"id":"p3","sessionID":"s1","type":"tool","callID":"call1","tool":"bash","state":{"status":"pending","input":{}}}}}`,
+				`{"type":"message.part.updated","properties":{"part":{"id":"p3","sessionID":"s1","type":"tool","callID":"call1","tool":"bash","state":{"status":"running","input":{"command":"ls"}}}}}`,
+				`{"type":"message.part.updated","properties":{"part":{"id":"p3","sessionID":"s1","type":"tool","callID":"call1","tool":"bash","state":{"status":"completed","input":{"command":"ls"},"output":"a.txt"}}}}`,
+				`{"type":"message.part.updated","properties":{"part":{"id":"p4","sessionID":"c1","type":"tool","callID":"call2","tool":"read","state":{"status":"running","input":{"path":"x"}}}}}`,
+				`{"type":"message.part.updated","properties":{"part":{"id":"p4","sessionID":"c1","type":"tool","callID":"call2","tool":"read","state":{"status":"error","input":{"path":"x"},"error":"no such file"}}}}`,
+				`{"type":"permission.asked","properties":{"id":"perm","sessionID":"s1","permission":"write"}}`,
+			} {
+				_, _ = io.WriteString(w, "data: "+data+"\n\n")
+			}
+			flusher.Flush()
+			<-r.Context().Done()
+		case strings.HasPrefix(r.URL.Path, "/permission/"):
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/message"):
+			select {
+			case <-asked:
+			case <-time.After(2 * time.Second):
+				t.Error("permission never asked")
+			}
+			_, _ = io.WriteString(w, `{"info":{"role":"assistant"},"parts":[{"type":"text","text":"done"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	process := &adapterTestProcess{stdin: &adapterTestWriter{}, stdout: io.NopCloser(strings.NewReader("")), stderr: io.NopCloser(strings.NewReader(""))}
+	address, _, _ := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	adapter := NewOpenCodeAdapter(&adapterTestRuntime{process: process, address: address}, "cid", nil)
+	adapter.password, adapter.port = password, adapterTestPort(t, server)
+	var mu sync.Mutex
+	var events []Record
+	ask := func(context.Context, string, Record) (any, error) { close(asked); return "once", nil }
+	if err := adapter.Run(context.Background(), "hello", "m", func(e Record) { mu.Lock(); events = append(events, e); mu.Unlock() }, ask); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var got []Record
+	for _, e := range events {
+		switch e["type"] {
+		case "message", "thinking", "tool_call", "tool_result":
+			if e["text"] != "done" {
+				got = append(got, e)
+			}
+		}
+	}
+	if len(got) != 6 {
+		t.Fatalf("unexpected activity events: %#v", got)
+	}
+	if e := got[0]; e["type"] != "message" || e["text"] != "hi" || e["partial"] != true || e["agent_id"] != "main" {
+		t.Fatalf("message = %#v", e)
+	}
+	if e := got[1]; e["type"] != "thinking" || e["text"] != "think" || e["partial"] != true {
+		t.Fatalf("thinking = %#v", e)
+	}
+	if e := got[2]; e["type"] != "tool_call" || e["tool_id"] != "call1" || e["name"] != "bash" || e["input"] != `{"command":"ls"}` {
+		t.Fatalf("tool_call = %#v", e)
+	}
+	if e := got[3]; e["type"] != "tool_result" || e["tool_id"] != "call1" || e["status"] != "ok" || e["output"] != "a.txt" {
+		t.Fatalf("tool_result = %#v", e)
+	}
+	if e := got[4]; e["type"] != "tool_call" || e["tool_id"] != "call2" || e["agent_id"] != "c1" || e["parent_id"] != "main" {
+		t.Fatalf("child tool_call = %#v", e)
+	}
+	if e := got[5]; e["type"] != "tool_result" || e["status"] != "error" || e["output"] != "no such file" || e["agent_id"] != "c1" {
+		t.Fatalf("child tool_result = %#v", e)
+	}
+}

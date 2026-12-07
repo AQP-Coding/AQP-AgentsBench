@@ -190,9 +190,21 @@ func (a *PiAdapter) handlePiRecord(record Record, onEvent EventHandler, dialogs 
 		}
 	case "message_update":
 		update := object(record["assistantMessageEvent"])
-		if update["type"] == "text_delta" {
-			adapterEmit(onEvent, "message", "main", "", Record{"text": update["delta"]})
+		switch update["type"] {
+		case "text_delta":
+			adapterEmit(onEvent, "message", "main", "", Record{"text": update["delta"], "partial": true})
+		case "thinking_delta":
+			adapterEmit(onEvent, "thinking", "main", "", Record{"text": update["delta"], "partial": true})
 		}
+	case "tool_execution_start":
+		adapterEmit(onEvent, "tool_call", "main", "", adapterLimitedFields(Record{"tool_id": text(record["toolCallId"]), "name": text(record["toolName"])}, "input", adapterCompactJSON(record["args"])))
+	case "tool_execution_end":
+		status := "ok"
+		if record["isError"] == true {
+			status = "error"
+		}
+		fields := Record{"tool_id": text(record["toolCallId"]), "status": status}
+		adapterEmit(onEvent, "tool_result", "main", "", adapterLimitedFields(fields, "output", adapterPiResultText(record["result"])))
 	case "message_end":
 		message := object(record["message"])
 		if message["stopReason"] == "error" || message["stopReason"] == "aborted" {
@@ -228,6 +240,84 @@ func (a *PiAdapter) handlePiRecord(record Record, onEvent EventHandler, dialogs 
 		}
 	}
 	return nil
+}
+
+// adapterPiResultText renders a Pi tool result, a string or {content: [...]}.
+func adapterPiResultText(result any) string {
+	if content := object(result)["content"]; content != nil {
+		return adapterContentText(content)
+	}
+	return adapterCompactJSON(result)
+}
+
+// openCodeActivity tracks streamed OpenCode parts so deltas and tool state
+// updates are recorded once.
+type openCodeActivity struct {
+	partTypes map[string]string
+	toolCalls map[string]bool
+}
+
+func newOpenCodeActivity() *openCodeActivity {
+	return &openCodeActivity{partTypes: map[string]string{}, toolCalls: map[string]bool{}}
+}
+
+// emit records activity from message.part.updated and message.part.delta.
+func (o *openCodeActivity) emit(kind string, props Record, agentID, parentID string, onEvent EventHandler) {
+	switch kind {
+	case "message.part.delta":
+		if text(props["field"]) != "text" {
+			return
+		}
+		o.delta(o.partTypes[text(props["partID"])], text(props["delta"]), agentID, parentID, onEvent)
+	case "message.part.updated":
+		part := object(props["part"])
+		partType := text(part["type"])
+		if id := text(part["id"]); id != "" {
+			o.partTypes[id] = partType
+		}
+		if partType == "tool" {
+			o.tool(part, agentID, parentID, onEvent)
+			return
+		}
+		o.delta(partType, text(props["delta"]), agentID, parentID, onEvent)
+	}
+}
+
+func (o *openCodeActivity) delta(partType, delta, agentID, parentID string, onEvent EventHandler) {
+	if delta == "" {
+		return
+	}
+	switch partType {
+	case "text":
+		adapterEmit(onEvent, "message", agentID, parentID, Record{"text": delta, "partial": true})
+	case "reasoning":
+		adapterEmit(onEvent, "thinking", agentID, parentID, Record{"text": delta, "partial": true})
+	}
+}
+
+func (o *openCodeActivity) tool(part Record, agentID, parentID string, onEvent EventHandler) {
+	callID := text(part["callID"])
+	if callID == "" {
+		callID = text(part["id"])
+	}
+	state := object(part["state"])
+	status := text(state["status"])
+	if status == "pending" || status == "" {
+		return
+	}
+	if !o.toolCalls[callID] {
+		o.toolCalls[callID] = true
+		fields := Record{"tool_id": callID, "name": text(part["tool"])}
+		adapterEmit(onEvent, "tool_call", agentID, parentID, adapterLimitedFields(fields, "input", adapterCompactJSON(state["input"])))
+	}
+	switch status {
+	case "completed":
+		fields := Record{"tool_id": callID, "status": "ok"}
+		adapterEmit(onEvent, "tool_result", agentID, parentID, adapterLimitedFields(fields, "output", adapterContentText(state["output"])))
+	case "error":
+		fields := Record{"tool_id": callID, "status": "error"}
+		adapterEmit(onEvent, "tool_result", agentID, parentID, adapterLimitedFields(fields, "output", adapterContentText(state["error"])))
+	}
 }
 
 // OpenCodeAdapter bridges an authenticated OpenCode v1.2 HTTP/SSE session to
@@ -387,6 +477,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, prompt, model string, onEvent
 	started = true
 	dialogs := newAdapterDialogs(runCtx, ask, onEvent)
 	children := make(map[string]string)
+	activity := newOpenCodeActivity()
 	messageResult := make(chan adapterOpenCodeResult, 1)
 	go func() {
 		messageCtx, messageCancel := context.WithTimeout(runCtx, 24*time.Hour)
@@ -406,7 +497,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, prompt, model string, onEvent
 		// Drain events already observed before accepting a completed message response.
 		select {
 		case event := <-events:
-			if err := a.handleOpenCodeEvent(event, sessionID, children, dialogs, client, baseURL, onEvent); err != nil {
+			if err := a.handleOpenCodeEvent(event, sessionID, children, activity, dialogs, client, baseURL, onEvent); err != nil {
 				return err
 			}
 			continue
@@ -421,7 +512,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, prompt, model string, onEvent
 			if event.err != nil {
 				return fmt.Errorf("OpenCode event protocol failed: %w", event.err)
 			}
-			if err := a.handleOpenCodeEvent(event, sessionID, children, dialogs, client, baseURL, onEvent); err != nil {
+			if err := a.handleOpenCodeEvent(event, sessionID, children, activity, dialogs, client, baseURL, onEvent); err != nil {
 				return err
 			}
 		case response := <-messageResult:
@@ -450,7 +541,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, prompt, model string, onEvent
 	return nil
 }
 
-func (a *OpenCodeAdapter) handleOpenCodeEvent(event adapterOpenCodeRead, sessionID string, children map[string]string, dialogs *adapterDialogs, client *http.Client, baseURL string, onEvent EventHandler) error {
+func (a *OpenCodeAdapter) handleOpenCodeEvent(event adapterOpenCodeRead, sessionID string, children map[string]string, activity *openCodeActivity, dialogs *adapterDialogs, client *http.Client, baseURL string, onEvent EventHandler) error {
 	if event.err != nil {
 		return fmt.Errorf("OpenCode event protocol failed: %w", event.err)
 	}
@@ -469,6 +560,9 @@ func (a *OpenCodeAdapter) handleOpenCodeEvent(event adapterOpenCodeRead, session
 		}
 	}
 	sessionEventID := text(props["sessionID"])
+	if sessionEventID == "" {
+		sessionEventID = text(object(props["part"])["sessionID"])
+	}
 	if sessionEventID != sessionID {
 		parent, child := children[sessionEventID]
 		if !child {
@@ -485,6 +579,7 @@ func (a *OpenCodeAdapter) handleOpenCodeEvent(event adapterOpenCodeRead, session
 	if sessionEventID != sessionID {
 		agentID, parentID = sessionEventID, children[sessionEventID]
 	}
+	activity.emit(kind, props, agentID, parentID, onEvent)
 	if kind != "permission.asked" && kind != "question.asked" {
 		return nil
 	}

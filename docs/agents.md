@@ -216,7 +216,18 @@ blocks. Antigravity maps ACP `session/update`: `agent_message_chunk` and
 first `completed` or `failed` `tool_call_update` becomes `tool_result` (`rawOutput`
 or its text content); plans and other updates are not recorded. The `tool_call`
 and `tool_call_update` shapes were observed on `agy` 1.5.20; the chunk shapes
-follow the ACP specification. Pi and OpenCode are being extended (issue #31).
+follow the ACP specification. Pi maps its JSONL RPC records: `message_update` with `text_delta` and
+`thinking_delta` become partial `message` and `thinking`, `tool_execution_start`
+becomes `tool_call` (`toolName`, `args`), and `tool_execution_end` becomes
+`tool_result` (`isError` selects `error`; text from `result.content`). OpenCode maps
+its SSE `message.part.updated` and `message.part.delta` events: streamed `text` and
+`reasoning` deltas become partial `message` and `thinking`, and a `tool` part becomes
+`tool_call` when it starts running and `tool_result` when it ends `completed` (`ok`,
+`state.output`) or `error` (`state.error`). OpenCode events carry the session that
+produced them, so child sessions are attributed to their own agent ID with the
+parent already tracked. Both agents also keep their final `message`. The Pi and
+OpenCode record shapes follow their documented protocols and are not yet verified
+against a live agent.
 
 ## Attribution and measurement limits
 
