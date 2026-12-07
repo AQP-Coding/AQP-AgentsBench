@@ -12,14 +12,14 @@ import (
 )
 
 // logoPNG is a downscaled, cropped copy of the project logo (the circuit
-// mountain on navy) kept small enough to commit.
+// mountain) kept small enough to commit. Its sky is transparent, so the
+// terminal's own background shows through.
 //
 //go:embed assets/logo.png
 var logoPNG []byte
 
 // logoLines renders the logo with half-block cells: each cell shows two
-// vertically stacked pixels, the upper one as foreground and the lower one as
-// background of "▀". The result is cols cells wide.
+// vertically stacked pixels (see logoCell). The result is cols cells wide.
 func logoLines(cols int) ([]string, error) {
 	img, _, err := image.Decode(bytes.NewReader(logoPNG))
 	if err != nil {
@@ -39,12 +39,29 @@ func logoLines(cols int) ([]string, error) {
 	for row := 0; row < pixelRows; row += 2 {
 		var line strings.Builder
 		for x := 0; x < cols; x++ {
-			cell := lipgloss.NewStyle().Foreground(pixel(x, row)).Background(pixel(x, row+1))
-			line.WriteString(cell.Render("▀"))
+			line.WriteString(logoCell(pixel(x, row), pixel(x, row+1)))
 		}
 		lines = append(lines, line.String())
 	}
 	return lines, nil
+}
+
+// logoCell draws two stacked pixels. Mostly transparent pixels (alpha below
+// half) get no color, so the terminal background shows: both transparent is a
+// space, one opaque pixel is "▀" or "▄" in its color, and two opaque pixels are
+// "▀" with the upper color in front of the lower one.
+func logoCell(upper, lower color.Color) string {
+	opaque := func(c color.Color) bool { _, _, _, a := c.RGBA(); return a >= 0x8000 }
+	switch up, down := opaque(upper), opaque(lower); {
+	case up && down:
+		return lipgloss.NewStyle().Foreground(upper).Background(lower).Render("▀")
+	case up:
+		return lipgloss.NewStyle().Foreground(upper).Render("▀")
+	case down:
+		return lipgloss.NewStyle().Foreground(lower).Render("▄")
+	default:
+		return " "
+	}
 }
 
 // areaAverage averages the source pixels covered by target pixel (x, y).
@@ -57,12 +74,17 @@ func areaAverage(img image.Image, b image.Rectangle, x, y, cols, rows int) color
 	if y1 <= y0 {
 		y1 = y0 + 1
 	}
-	var r, g, bl, n uint64
+	// Average premultiplied channels, then un-premultiply, so transparent
+	// pixels neither darken edges nor count as color.
+	var r, g, bl, a, n uint64
 	for py := y0; py < y1; py++ {
 		for px := x0; px < x1; px++ {
-			cr, cg, cb, _ := img.At(px, py).RGBA()
-			r, g, bl, n = r+uint64(cr>>8), g+uint64(cg>>8), bl+uint64(cb>>8), n+1
+			cr, cg, cb, ca := img.At(px, py).RGBA()
+			r, g, bl, a, n = r+uint64(cr>>8), g+uint64(cg>>8), bl+uint64(cb>>8), a+uint64(ca>>8), n+1
 		}
 	}
-	return color.RGBA{R: uint8(r / n), G: uint8(g / n), B: uint8(bl / n), A: 255}
+	if a == 0 {
+		return color.RGBA{}
+	}
+	return color.NRGBA{R: uint8(r * 255 / a), G: uint8(g * 255 / a), B: uint8(bl * 255 / a), A: uint8(a / n)}
 }
