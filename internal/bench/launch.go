@@ -205,8 +205,8 @@ func (m *jobManager) lookupLocked(key string, request launchRequest) (*launchJob
 }
 
 // check answers a request that needs no preparation: a replay or conflict for a
-// known key, a full active set, or a closed manager. admitStarted means the
-// caller should prepare and then call admit.
+// known key, or a closed manager. admitStarted means the caller should prepare
+// and then call admit, which also enforces the active cap.
 func (m *jobManager) check(request launchRequest) (*launchJob, admission) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -216,9 +216,9 @@ func (m *jobManager) check(request launchRequest) (*launchJob, admission) {
 	if job, result, ok := m.lookupLocked(request.IdempotencyKey, request); ok {
 		return job, result
 	}
-	if m.active >= m.maxActive {
-		return nil, admitCapReached
-	}
+	// The active cap is checked only in admit, after preparation, so permanent
+	// request errors (unknown benchmark, invalid model, missing credential) are
+	// reported before the temporary 429.
 	return nil, admitStarted
 }
 
@@ -378,8 +378,8 @@ func (d *Dashboard) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	send(w, http.StatusAccepted, Record{"job_id": job.id, "status": jobStatusQueued}, "application/json")
 }
 
-// respondToExistingLaunch writes the response for a replay, conflict, full, or
-// closed outcome that needs no preparation. It returns true when the caller
+// respondToExistingLaunch writes the response for a replay, conflict, or closed
+// outcome that needs no preparation. It returns true when the caller
 // should prepare and admit the request.
 func (d *Dashboard) respondToExistingLaunch(w http.ResponseWriter, manager *jobManager, request launchRequest) bool {
 	job, result := manager.check(request)
@@ -456,9 +456,13 @@ func (d *Dashboard) prepareLaunch(ctx context.Context, request launchRequest) (p
 		return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: "Unknown benchmark"}
 	}
 	if !d.allowCustomModel {
-		models, _ := d.catalog.Models(ctx, manifestModels)
+		models, available := d.catalog.Models(ctx, manifestModels)
 		if !slices.Contains(models, request.Model) {
-			return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: "Custom models are not allowed; choose a model from the catalog"}
+			message := "Custom models are not allowed; choose a model from the catalog"
+			if !available {
+				message = "Custom models are not allowed and the model catalog is unavailable; only the campaign's own models can be used right now"
+			}
+			return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: message}
 		}
 	}
 	campaign, dir, err := writeLaunchManifest(manifestPath, manager.tempRoot, request.Model)

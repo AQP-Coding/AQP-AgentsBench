@@ -3,6 +3,7 @@ package bench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -457,6 +458,16 @@ func TestLaunchActiveCap(t *testing.T) {
 	if status != 429 {
 		t.Fatalf("second launch status = %d body=%s, want 429", status, response)
 	}
+	// Permanent errors win over the temporary cap: retrying later would not help them.
+	status, response, _ = doLaunchHTTP(t, client, http.MethodPost, dash.URL+"/api/launch", "application/json", token, "", launchBody("missing", "model/x", "third-key-1234"))
+	if status != 400 || !strings.Contains(string(response), "Unknown benchmark") {
+		t.Fatalf("unknown benchmark with a full cap: status = %d body=%s, want 400", status, response)
+	}
+	t.Setenv("OPENROUTER_API_KEY", "")
+	status, response, _ = doLaunchHTTP(t, client, http.MethodPost, dash.URL+"/api/launch", "application/json", token, "", launchBody("campaign", "model/x", "fourth-key-123"))
+	if status != 503 || !strings.Contains(string(response), "credential is not configured") {
+		t.Fatalf("missing credential with a full cap: status = %d body=%s, want 503 credential error", status, response)
+	}
 	close(release)
 	waitForJob(t, client, dash, jobIDFromResponse(t, body))
 }
@@ -817,6 +828,23 @@ func TestLaunchCustomModelPolicy(t *testing.T) {
 		if !strings.Contains(string(catalog), `"allow_custom_model":false`) {
 			t.Fatalf("catalog does not reflect policy: %s", catalog)
 		}
+	})
+	t.Run("catalog unavailable says why", func(t *testing.T) {
+		dash := newLaunchDashboard(t, root, runner, func(options *DashboardOptions) {
+			options.disallowCustomModel = true
+			options.ModelFetcher = func(context.Context) ([]string, error) { return nil, errors.New("offline") }
+		})
+		client := newLaunchClient(t)
+		token := csrfToken(t, client, dash)
+		status, body, _ := doLaunchHTTP(t, client, http.MethodPost, dash.URL+"/api/launch", "application/json", token, "", launchBody("campaign", "other/custom", "policy-key-4"))
+		if status != 400 || !strings.Contains(string(body), "model catalog is unavailable") || !strings.Contains(string(body), "campaign's own models") {
+			t.Fatalf("unavailable catalog: status = %d body=%s, want a 400 that names the unavailable catalog", status, body)
+		}
+		status, body, _ = doLaunchHTTP(t, client, http.MethodPost, dash.URL+"/api/launch", "application/json", token, "", launchBody("campaign", "original/model", "policy-key-5"))
+		if status != 202 {
+			t.Fatalf("manifest model with an unavailable catalog: status = %d body=%s, want 202", status, body)
+		}
+		waitForJob(t, client, dash, jobIDFromResponse(t, body))
 	})
 	t.Run("custom models allowed", func(t *testing.T) {
 		dash := newLaunchDashboard(t, root, runner, nil)
