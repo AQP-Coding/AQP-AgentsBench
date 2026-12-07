@@ -190,10 +190,12 @@ func (m *Model) keyHints() string {
 		hints = []hint{{"type", "filter"}, {"Enter", "keep"}, {"Esc", "clear"}, {"Ctrl+C", "quit"}}
 	case m.help:
 		hints = []hint{{"?", "close help"}, {"q", "quit"}}
+	case m.focus == focusAgent:
+		hints = []hint{{"↑↓", "scroll"}, {"End", "follow"}, {"t", "thinking"}, {"e", "tools"}, {"Esc", "back"}, {"?", "help"}, {"q", "quit"}}
 	case m.focus == focusDetail:
-		hints = []hint{{"↑↓ j k", "scroll"}, {"PgUp PgDn", "page"}, {"Esc", "back"}, {"Tab", "panel"}, {"?", "help"}, {"q", "quit"}}
+		hints = []hint{{"↑↓ j k", "scroll"}, {"PgUp PgDn", "page"}, {"a", "agent"}, {"Esc", "back"}, {"?", "help"}, {"q", "quit"}}
 	default:
-		hints = []hint{{"↑↓ j k", "move"}, {"Enter", "open"}, {"/", "filter"}, {"Tab", "panel"}, {"?", "help"}, {"q", "quit"}}
+		hints = []hint{{"↑↓ j k", "move"}, {"Enter", "report"}, {"a", "agent"}, {"/", "filter"}, {"Tab", "panel"}, {"?", "help"}, {"q", "quit"}}
 	}
 	parts := make([]string, len(hints))
 	for i, h := range hints {
@@ -205,6 +207,9 @@ func (m *Model) keyHints() string {
 func (m *Model) mainLines(l layout) []string {
 	if m.help {
 		return helpLines()
+	}
+	if m.focus == focusAgent {
+		return m.agentLines(l)
 	}
 	if !l.wide {
 		if m.focus == focusDetail {
@@ -227,6 +232,9 @@ func helpLines() []string {
 		{"PgUp PgDn", "page through the list or report"},
 		{"g G / Home End", "first or last run"},
 		{"Enter", "open the selected run's report"},
+		{"a", "open the live agent view of the selected run"},
+		{"t  e", "agent view: show or hide thinking, tool details"},
+		{"End  G", "agent view: follow new events (any scroll up pauses)"},
 		{"Esc", "back to the list; clear the filter"},
 		{"Tab", "switch between list and report"},
 		{"/", "filter by task, agent, model or status"},

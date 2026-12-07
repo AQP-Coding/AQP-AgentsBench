@@ -243,6 +243,42 @@ func (s *Store) Events(runID string) ([]Record, error) {
 	return reversed, nil
 }
 
+// EventsAfter returns up to limit events of a run with a sequence number
+// greater than afterSeq, oldest first, each with its "seq" (int64) added. It
+// also returns the last sequence number read, or afterSeq when nothing is new,
+// so a reader can poll incrementally. It is read-only and does not change the
+// stored format.
+func (s *Store) EventsAfter(runID string, afterSeq int64, limit int) ([]Record, int64, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.db.Query(`SELECT seq, event FROM events WHERE run_id=? AND seq>? ORDER BY seq ASC LIMIT ?`, runID, afterSeq, limit)
+	if err != nil {
+		return nil, afterSeq, err
+	}
+	defer rows.Close()
+	events := []Record{}
+	last := afterSeq
+	for rows.Next() {
+		var seq int64
+		var encoded string
+		if err := rows.Scan(&seq, &encoded); err != nil {
+			return nil, afterSeq, err
+		}
+		var event Record
+		if err := decodeJSON([]byte(encoded), &event); err != nil {
+			return nil, afterSeq, err
+		}
+		event["seq"] = seq
+		events = append(events, event)
+		last = seq
+	}
+	if err := rows.Err(); err != nil {
+		return nil, afterSeq, err
+	}
+	return events, last, nil
+}
+
 // Question queues an unanswered human request with its complete metadata and
 // returns a new request ID. Metadata is persisted, not inferred from question text.
 func (s *Store) Question(runID, question string, metadata Record) (string, error) {

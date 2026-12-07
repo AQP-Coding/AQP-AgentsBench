@@ -33,9 +33,16 @@ type Config struct {
 	RunTable func(runs []Record, width int, color bool) []string
 	// RenderRun renders the readable report of one run fitted to width.
 	RenderRun func(run Record, width int, color bool) string
-	Interval  time.Duration // store polling period; default 1s
-	NoColor   bool          // NO_COLOR: no colors and no logo
-	Now       func() time.Time
+	// Events reads a run's agent events for the agent view; nil disables it.
+	Events EventSource
+	// AgentHeader renders the agent view header for a run (up to three lines:
+	// agent and model, task, trial and status, agent time and tokens) fitted to
+	// width at the given time. Nil uses a plain header.
+	AgentHeader  func(run Record, now time.Time, width int, color bool) []string
+	Interval     time.Duration // store polling period and idle event polling; default 1s
+	LiveInterval time.Duration // event polling while the run is active; default 275ms
+	NoColor      bool          // NO_COLOR: no colors and no logo
+	Now          func() time.Time
 }
 
 type focusPane int
@@ -43,6 +50,7 @@ type focusPane int
 const (
 	focusList focusPane = iota
 	focusDetail
+	focusAgent
 )
 
 const (
@@ -84,6 +92,7 @@ type Model struct {
 	help      bool
 	quit      bool
 
+	agent        agentView
 	detail       viewport.Model
 	detailID     string
 	detailWidth  int
@@ -104,7 +113,7 @@ func New(cfg Config) *Model {
 	}
 	vp := viewport.New()
 	vp.SoftWrap = false
-	return &Model{cfg: cfg, detail: vp}
+	return &Model{cfg: cfg, detail: vp, agent: newAgentView()}
 }
 
 // Init starts the first store read.
@@ -128,11 +137,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.relayout()
+		m.rebuildTranscript()
 	case readMsg:
 		return m, m.applyRead(msg)
 	case pollMsg:
 		m.seq++
 		return m, m.readCmd(m.seq)
+	case eventsMsg:
+		return m, m.applyEvents(msg)
+	case eventsPollMsg:
+		return m, m.applyEventsPoll(msg)
 	case tea.PasteMsg:
 		if m.filtering {
 			m.setFilter(m.filter + inlineText(msg.Content))
@@ -291,7 +305,13 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if m.focus == focusAgent {
+		m.handleAgentKey(msg)
+		return nil
+	}
 	switch key {
+	case "a":
+		return m.openAgent()
 	case "/":
 		m.focus, m.filtering = focusList, true
 	case "tab":
