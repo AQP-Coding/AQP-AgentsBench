@@ -51,17 +51,25 @@ type DashboardOptions struct {
 	// tempRoot overrides the parent directory for per-launch temporary manifests.
 	// It is empty in production (system temp directory) and set by tests.
 	tempRoot string
+	// disallowCustomModel restricts launches to catalog models (manifest presets
+	// and the fetched list). The zero value keeps allowCustomModel.
+	disallowCustomModel bool
+	// maxRetainedJobs bounds terminal launch jobs kept in memory; <= 0 selects
+	// defaultMaxRetainedJobs. Tests lower it.
+	maxRetainedJobs int
 }
 
 type catalogResponse struct {
 	Benchmarks            []CatalogBenchmark `json:"benchmarks"`
 	Models                []string           `json:"models"`
 	AllowCustomModel      bool               `json:"allow_custom_model"`
+	LaunchEnabled         bool               `json:"launch_enabled"`
 	ModelCatalogAvailable bool               `json:"model_catalog_available"`
 }
 
-// allowCustomModel is the catalog's model policy: a launch may submit a model
-// that is not a discovered preset. The launch endpoint applies the same value.
+// allowCustomModel is the default model policy: a launch may submit a model
+// that is not a discovered preset. Dashboard.allowCustomModel carries the value
+// that /api/catalog reports and the launch endpoint enforces.
 const allowCustomModel = true
 
 // DiscoverBenchmarks returns safe catalog entries under a benchmark root; invalid entries are skipped.
@@ -75,14 +83,10 @@ func discoverCatalog(root string) ([]CatalogBenchmark, []string, error) {
 	return benchmarks, models, err
 }
 
-// discoverCatalogPaths returns the same benchmark and model data as
-// discoverCatalog plus a catalog-ID-to-manifest-path map. The launch endpoint uses
-// the map to resolve a client-supplied ID without ever accepting filesystem paths
-// from the client.
-func discoverCatalogPaths(root string) ([]CatalogBenchmark, map[string]string, []string, error) {
-	return scanCatalog(root)
-}
-
+// scanCatalog walks the benchmark root once. Besides the catalog entries and
+// model presets it returns a catalog-ID-to-manifest-path map; the launch endpoint
+// uses the map to resolve a client-supplied ID without ever accepting filesystem
+// paths from the client.
 func scanCatalog(root string) ([]CatalogBenchmark, map[string]string, []string, error) {
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {

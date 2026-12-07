@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,14 +24,16 @@ import (
 const (
 	launchBodyLimit      = 8 << 10 // larger launch bodies get 413
 	launchErrorLimit     = 2048    // caps a stored job error before serving
-	defaultMaxActiveJobs = 4       // bounds preparing/queued/running jobs
-	defaultAPIKeyEnvName = "OPENROUTER_API_KEY"
-	jobShutdownTimeout   = 10 * time.Second
+	defaultMaxActiveJobs = 4       // bounds queued/running jobs
+	// defaultMaxRetainedJobs bounds finished jobs (and their idempotency keys)
+	// kept in memory; the oldest terminal jobs are evicted first.
+	defaultMaxRetainedJobs = 100
+	defaultAPIKeyEnvName   = "OPENROUTER_API_KEY"
+	jobShutdownTimeout     = 10 * time.Second
 )
 
 // Job lifecycle status values.
 const (
-	jobStatusPreparing  = "preparing"
 	jobStatusQueued     = "queued"
 	jobStatusRunning    = "running"
 	jobStatusCompleted  = "completed"
@@ -53,11 +57,6 @@ type launchRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
-type csrfResponse struct {
-	CSRFToken     string `json:"csrf_token"`
-	LaunchEnabled bool   `json:"launch_enabled"`
-}
-
 // jobSnapshot is the public view of a launch job. A failed job exposes only a
 // capped error with the resolved credential redacted.
 type jobSnapshot struct {
@@ -78,6 +77,7 @@ type jobSnapshot struct {
 type launchJob struct {
 	mu            sync.Mutex
 	id            string
+	key           string // idempotency key; immutable after creation
 	status        string
 	benchmarkID   string
 	model         string
@@ -123,7 +123,7 @@ func (j *launchJob) finish(results []Record, runErr error, managerCtx context.Co
 	case runErr != nil:
 		j.status = jobStatusFailed
 		j.err = sanitizeLaunchError(runErr.Error(), apiKey)
-	case len(results) > 0 && completed == len(results):
+	case j.plannedRuns > 0 && len(results) == j.plannedRuns && completed == j.plannedRuns:
 		j.status = jobStatusCompleted
 	default:
 		j.status = jobStatusIncomplete
@@ -133,19 +133,21 @@ func (j *launchJob) finish(results []Record, runErr error, managerCtx context.Co
 
 // jobManager owns background launch execution and its idempotency/active maps.
 type jobManager struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	runner    func(context.Context, Record, *Store, RunOptions) ([]Record, error)
-	store     *Store
-	tempRoot  string
-	apiKeyEnv string
-	maxActive int
-	mu        sync.Mutex
-	jobs      map[string]*launchJob
-	keys      map[string]string
-	active    int
-	closed    bool
-	wg        sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
+	runner      func(context.Context, Record, *Store, RunOptions) ([]Record, error)
+	store       *Store
+	tempRoot    string
+	apiKeyEnv   string
+	maxActive   int
+	maxRetained int
+	mu          sync.Mutex
+	jobs        map[string]*launchJob
+	keys        map[string]string
+	terminal    []string // finished job IDs, oldest first
+	active      int
+	closed      bool
+	wg          sync.WaitGroup
 }
 
 func newJobManager(store *Store, options DashboardOptions) *jobManager {
@@ -158,43 +160,127 @@ func newJobManager(store *Store, options DashboardOptions) *jobManager {
 	if maxActive <= 0 {
 		maxActive = defaultMaxActiveJobs
 	}
+	maxRetained := options.maxRetainedJobs
+	if maxRetained <= 0 {
+		maxRetained = defaultMaxRetainedJobs
+	}
 	return &jobManager{
 		ctx: ctx, cancel: cancel, runner: runner, store: store,
-		tempRoot: options.tempRoot, apiKeyEnv: options.APIKeyEnv, maxActive: maxActive,
+		tempRoot: options.tempRoot, apiKeyEnv: options.APIKeyEnv, maxActive: maxActive, maxRetained: maxRetained,
 		jobs: map[string]*launchJob{}, keys: map[string]string{},
 	}
 }
 
-// begin reserves the idempotency key and an active slot before any preparation.
-func (m *jobManager) begin(key, benchmarkID, model string) (job, existing *launchJob, capReached, closed bool) {
+// preparedLaunch is a fully validated launch: its campaign, temp directory,
+// resolved credential, and planned run count.
+type preparedLaunch struct {
+	campaign Record
+	dir      string
+	apiKey   string
+	planned  int
+}
+
+// admission is the outcome of reserving a launch.
+type admission int
+
+const (
+	admitStarted admission = iota
+	admitReplay
+	admitConflict
+	admitCapReached
+	admitClosed
+)
+
+// lookupLocked resolves an idempotency key. Callers hold m.mu.
+func (m *jobManager) lookupLocked(key string, request launchRequest) (*launchJob, admission, bool) {
+	id, ok := m.keys[key]
+	if !ok {
+		return nil, 0, false
+	}
+	job := m.jobs[id]
+	if job.benchmarkID != request.BenchmarkID || job.model != request.Model {
+		return job, admitConflict, true
+	}
+	return job, admitReplay, true
+}
+
+// check answers a request that needs no preparation: a replay or conflict for a
+// known key, a full active set, or a closed manager. admitStarted means the
+// caller should prepare and then call admit.
+func (m *jobManager) check(request launchRequest) (*launchJob, admission) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return nil, nil, false, true
+		return nil, admitClosed
 	}
-	if id, ok := m.keys[key]; ok {
-		return nil, m.jobs[id], false, false
+	if job, result, ok := m.lookupLocked(request.IdempotencyKey, request); ok {
+		return job, result
 	}
 	if m.active >= m.maxActive {
-		return nil, nil, true, false
+		return nil, admitCapReached
 	}
-	job = &launchJob{id: newID(), status: jobStatusPreparing, benchmarkID: benchmarkID, model: model, createdAt: time.Now()}
-	m.jobs[job.id] = job
-	m.keys[key] = job.id
-	m.active++
-	return job, nil, false, false
+	return nil, admitStarted
 }
 
-// discard releases a reservation made by begin after a preparation failure.
-func (m *jobManager) discard(jobID, key string) {
+// admit atomically re-checks the key and the active cap, then registers and
+// starts the job from an already prepared launch. A job ID is only ever issued
+// here, so a failed preparation can never leave a phantom ID. On any result
+// other than admitStarted the caller still owns prepared.dir.
+func (m *jobManager) admit(request launchRequest, prepared preparedLaunch) (*launchJob, admission) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.jobs[jobID]; ok {
-		delete(m.jobs, jobID)
-		m.active--
+	if m.closed {
+		return nil, admitClosed
 	}
-	if key != "" && m.keys[key] == jobID {
-		delete(m.keys, key)
+	if job, result, ok := m.lookupLocked(request.IdempotencyKey, request); ok {
+		return job, result
+	}
+	if m.active >= m.maxActive {
+		return nil, admitCapReached
+	}
+	job := &launchJob{
+		id: newID(), key: request.IdempotencyKey, status: jobStatusQueued,
+		benchmarkID: request.BenchmarkID, model: request.Model,
+		plannedRuns: prepared.planned, createdAt: time.Now(),
+	}
+	m.jobs[job.id] = job
+	m.keys[request.IdempotencyKey] = job.id
+	m.active++
+	m.wg.Add(1)
+	go m.run(job, prepared)
+	return job, admitStarted
+}
+
+func (m *jobManager) run(job *launchJob, prepared preparedLaunch) {
+	defer m.wg.Done()
+	defer os.RemoveAll(prepared.dir)
+	defer m.endActive()
+	jobCtx, cancel := context.WithCancel(m.ctx)
+	defer cancel()
+	job.mu.Lock()
+	job.status = jobStatusRunning
+	job.startedAt = time.Now()
+	job.mu.Unlock()
+	results, err := m.runner(jobCtx, prepared.campaign, m.store, RunOptions{APIKey: prepared.apiKey})
+	job.finish(results, err, m.ctx, prepared.apiKey)
+	m.retire(job)
+}
+
+// retire records a finished job and evicts the oldest finished jobs, with their
+// idempotency keys, beyond the retention cap. Active jobs are never evicted.
+func (m *jobManager) retire(job *launchJob) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.terminal = append(m.terminal, job.id)
+	for len(m.terminal) > m.maxRetained {
+		oldest := m.terminal[0]
+		m.terminal = m.terminal[1:]
+		if evicted, ok := m.jobs[oldest]; ok {
+			if m.keys[evicted.key] == oldest {
+				delete(m.keys, evicted.key)
+			}
+			delete(m.jobs, oldest)
+		}
 	}
 }
 
@@ -214,36 +300,6 @@ func (m *jobManager) snapshot(id string) (jobSnapshot, bool) {
 		return jobSnapshot{}, false
 	}
 	return job.snapshot(), true
-}
-
-// start launches the background job. It returns false when the manager is
-// shutting down so the caller can release the reservation and temp files.
-func (m *jobManager) start(job *launchJob, campaign Record, dir, apiKey string, planned int) bool {
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return false
-	}
-	job.mu.Lock()
-	job.plannedRuns = planned
-	job.status = jobStatusQueued
-	job.mu.Unlock()
-	m.wg.Add(1)
-	m.mu.Unlock()
-	go func() {
-		defer m.wg.Done()
-		defer os.RemoveAll(dir)
-		defer m.endActive()
-		jobCtx, cancel := context.WithCancel(m.ctx)
-		defer cancel()
-		job.mu.Lock()
-		job.status = jobStatusRunning
-		job.startedAt = time.Now()
-		job.mu.Unlock()
-		results, err := m.runner(jobCtx, campaign, m.store, RunOptions{APIKey: apiKey})
-		job.finish(results, err, m.ctx, apiKey)
-	}()
-	return true
 }
 
 // shutdown stops accepting work, cancels jobs, and waits with a bounded timeout.
@@ -300,23 +356,11 @@ func (d *Dashboard) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	manager := d.manager
-	job, existing, capReached, closed := manager.begin(request.IdempotencyKey, request.BenchmarkID, request.Model)
-	if closed {
-		send(w, http.StatusServiceUnavailable, Record{"error": "Launch is shutting down"}, "application/json")
+	if !d.respondToExistingLaunch(w, manager, request) {
 		return
 	}
-	if existing != nil {
-		snapshot := existing.snapshot()
-		send(w, http.StatusOK, Record{"job_id": snapshot.JobID, "status": snapshot.Status}, "application/json")
-		return
-	}
-	if capReached {
-		send(w, http.StatusTooManyRequests, Record{"error": "Too many active launch jobs"}, "application/json")
-		return
-	}
-	campaign, dir, apiKey, planned, prepErr := prepareLaunch(d.benchmarksRoot, manager.tempRoot, manager.apiKeyEnv, request.BenchmarkID, request.Model)
+	prepared, prepErr := d.prepareLaunch(r.Context(), request)
 	if prepErr != nil {
-		manager.discard(job.id, request.IdempotencyKey)
 		var launchErr *launchError
 		if errors.As(prepErr, &launchErr) {
 			send(w, launchErr.status, Record{"error": launchErr.message}, "application/json")
@@ -325,13 +369,39 @@ func (d *Dashboard) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !manager.start(job, campaign, dir, apiKey, planned) {
-		_ = os.RemoveAll(dir)
-		manager.discard(job.id, request.IdempotencyKey)
-		send(w, http.StatusServiceUnavailable, Record{"error": "Launch is shutting down"}, "application/json")
+	job, result := manager.admit(request, prepared)
+	if result != admitStarted {
+		_ = os.RemoveAll(prepared.dir)
+		d.sendAdmission(w, job, result)
 		return
 	}
 	send(w, http.StatusAccepted, Record{"job_id": job.id, "status": jobStatusQueued}, "application/json")
+}
+
+// respondToExistingLaunch writes the response for a replay, conflict, full, or
+// closed outcome that needs no preparation. It returns true when the caller
+// should prepare and admit the request.
+func (d *Dashboard) respondToExistingLaunch(w http.ResponseWriter, manager *jobManager, request launchRequest) bool {
+	job, result := manager.check(request)
+	if result == admitStarted {
+		return true
+	}
+	d.sendAdmission(w, job, result)
+	return false
+}
+
+func (d *Dashboard) sendAdmission(w http.ResponseWriter, job *launchJob, result admission) {
+	switch result {
+	case admitClosed:
+		d.send(w, http.StatusServiceUnavailable, Record{"error": "Launch is shutting down"}, "application/json")
+	case admitConflict:
+		d.send(w, http.StatusConflict, Record{"error": "idempotency_key was already used for a different benchmark_id or model"}, "application/json")
+	case admitReplay:
+		snapshot := job.snapshot()
+		d.send(w, http.StatusOK, Record{"job_id": snapshot.JobID, "status": snapshot.Status}, "application/json")
+	case admitCapReached:
+		d.send(w, http.StatusTooManyRequests, Record{"error": "Too many active launch jobs"}, "application/json")
+	}
 }
 
 func (d *Dashboard) handleJob(w http.ResponseWriter, r *http.Request) {
@@ -375,36 +445,44 @@ func checkLaunchText(value string, minLen, maxLen int, name string) error {
 	return nil
 }
 
-// prepareLaunch resolves a catalog ID to a temporary campaign manifest and
-// resolves any required gateway credential server-side.
-func prepareLaunch(benchmarksRoot, tempRoot, apiKeyEnv, benchmarkID, model string) (Record, string, string, int, error) {
-	_, paths, _, err := discoverCatalogPaths(benchmarksRoot)
-	manifestPath, ok := paths[benchmarkID]
+// prepareLaunch resolves a catalog ID to a temporary campaign manifest,
+// enforces the custom-model policy, and resolves any required gateway
+// credential server-side.
+func (d *Dashboard) prepareLaunch(ctx context.Context, request launchRequest) (preparedLaunch, error) {
+	manager := d.manager
+	_, paths, manifestModels, err := scanCatalog(d.benchmarksRoot)
+	manifestPath, ok := paths[request.BenchmarkID]
 	if err != nil || !ok {
-		return nil, "", "", 0, &launchError{status: http.StatusBadRequest, message: "Unknown benchmark"}
+		return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: "Unknown benchmark"}
 	}
-	campaign, dir, err := writeLaunchManifest(manifestPath, tempRoot, model)
+	if !d.allowCustomModel {
+		models, _ := d.catalog.Models(ctx, manifestModels)
+		if !slices.Contains(models, request.Model) {
+			return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: "Custom models are not allowed; choose a model from the catalog"}
+		}
+	}
+	campaign, dir, err := writeLaunchManifest(manifestPath, manager.tempRoot, request.Model)
 	if err != nil {
-		return nil, "", "", 0, err
+		return preparedLaunch{}, err
 	}
 	if campaignNeedsContainerOAuth(campaign) {
 		_ = os.RemoveAll(dir)
-		return nil, "", "", 0, &launchError{status: http.StatusBadRequest, message: "Campaigns that require interactive container OAuth must be launched from the CLI"}
+		return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: "Campaigns that require interactive container OAuth must be launched from the CLI"}
 	}
 	var apiKey string
 	if campaignNeedsGatewayKey(campaign) {
-		env := apiKeyEnv
+		env := manager.apiKeyEnv
 		if env == "" {
 			env = defaultAPIKeyEnvName
 		}
 		key, keyErr := selectedAPIKey(env)
 		if keyErr != nil {
 			_ = os.RemoveAll(dir)
-			return nil, "", "", 0, &launchError{status: http.StatusServiceUnavailable, message: "Model gateway credential is not configured on the server"}
+			return preparedLaunch{}, &launchError{status: http.StatusServiceUnavailable, message: "Model gateway credential is not configured on the server"}
 		}
 		apiKey = key
 	}
-	return campaign, dir, apiKey, len(ExpandRuns(campaign)), nil
+	return preparedLaunch{campaign: campaign, dir: dir, apiKey: apiKey, planned: len(ExpandRuns(campaign))}, nil
 }
 
 // writeLaunchManifest copies the selected manifest with only models replaced,
@@ -447,16 +525,27 @@ func writeLaunchManifest(manifestPath, tempRoot, model string) (campaign Record,
 	}
 	campaign, err = LoadCampaignWithBaseDir(tempPath, filepath.Dir(absolute))
 	if err != nil {
+		var modelErr *modelError
+		if errors.As(err, &modelErr) {
+			return nil, dir, &launchError{status: http.StatusBadRequest, message: "Invalid model: " + modelErr.Error()}
+		}
 		return nil, dir, &launchError{status: http.StatusBadRequest, message: "Invalid campaign manifest"}
 	}
 	return campaign, dir, nil
 }
 
-// sanitizeLaunchError redacts the resolved credential and caps the message.
+// hostPathPattern matches absolute POSIX and Windows paths in free text. A path
+// must start at a word boundary-like position so URLs ("https://host/x") and
+// provider/model IDs are kept.
+var hostPathPattern = regexp.MustCompile(`(^|[\s"'(=\[])(/[^\s"'()\[\]:]+|[A-Za-z]:\\[^\s"'()\[\]]+)`)
+
+// sanitizeLaunchError redacts the resolved credential through Redact, hides host
+// filesystem paths, and caps the message.
 func sanitizeLaunchError(message, apiKey string) string {
-	if apiKey != "" {
-		message = strings.ReplaceAll(message, apiKey, "[redacted]")
+	if redacted, ok := Redact(message, []string{apiKey}).(string); ok {
+		message = redacted
 	}
+	message = hostPathPattern.ReplaceAllString(message, "${1}[path]")
 	if utf8.RuneCountInString(message) > launchErrorLimit {
 		message = string([]rune(message)[:launchErrorLimit])
 	}

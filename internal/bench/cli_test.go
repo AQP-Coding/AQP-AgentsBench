@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func invokeCLI(t *testing.T, ctx context.Context, args ...string) (int, string, string) {
@@ -242,3 +245,136 @@ func (w *cancelOnWrite) Write(data []byte) (int, error) {
 func (w *cancelOnWrite) String() string { return w.buffer.String() }
 
 var _ io.Writer = (*cancelOnWrite)(nil)
+
+// lineNotifier signals the first complete stdout line, which carries the URL.
+type lineNotifier struct {
+	mu     sync.Mutex
+	buffer strings.Builder
+	lines  chan string
+	sent   bool
+}
+
+func (w *lineNotifier) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buffer.Write(data)
+	if !w.sent && strings.Contains(w.buffer.String(), "\n") {
+		w.sent = true
+		w.lines <- strings.TrimSpace(w.buffer.String())
+	}
+	return len(data), nil
+}
+
+// runDashboardCLI starts `dashboard` with args, returns its page and catalog
+// bodies, then cancels it and checks the exit code.
+func runDashboardCLI(t *testing.T, args ...string) (index, catalog string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := &lineNotifier{lines: make(chan string, 1)}
+	var stderr strings.Builder
+	done := make(chan int, 1)
+	full := append([]string{"--artifacts", filepath.Join(t.TempDir(), "artifacts"), "dashboard", "--port", "0"}, args...)
+	go func() { done <- CLI(ctx, full, out, &stderr) }()
+	var line string
+	select {
+	case line = <-out.lines:
+	case code := <-done:
+		t.Fatalf("dashboard exited early code=%d stderr=%q", code, stderr.String())
+	case <-time.After(5 * time.Second):
+		t.Fatal("dashboard did not start")
+	}
+	url := strings.TrimPrefix(line, "Live monitoring: ")
+	get := func(path string) string {
+		res, err := http.Get(url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, _ := io.ReadAll(res.Body)
+		return string(data)
+	}
+	index, catalog = get("/"), get("/api/catalog")
+	cancel()
+	select {
+	case code := <-done:
+		if code != 130 || stderr.String() != "" {
+			t.Fatalf("dashboard code=%d stderr=%q, want 130 and empty stderr", code, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("dashboard did not stop")
+	}
+	return index, catalog
+}
+
+func TestCLIDashboardEnableLaunchOptIn(t *testing.T) {
+	index, catalog := runDashboardCLI(t, "--enable-launch")
+	if !strings.Contains(index, `name="csrf-token"`) || !strings.Contains(catalog, `"launch_enabled":true`) {
+		t.Fatalf("--enable-launch did not enable launch: index has meta=%v catalog=%s", strings.Contains(index, "csrf-token"), catalog)
+	}
+	index, catalog = runDashboardCLI(t)
+	if strings.Contains(index, "csrf-token") || !strings.Contains(catalog, `"launch_enabled":false`) {
+		t.Fatalf("default dashboard must stay read-only: index has meta=%v catalog=%s", strings.Contains(index, "csrf-token"), catalog)
+	}
+}
+
+func TestCLIDashboardAPIKeyEnvParsing(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"separate value", []string{"dashboard", "--api-key-env", "GATEWAY_KEY", "--enable-launch"}, "GATEWAY_KEY"},
+		{"equals value", []string{"dashboard", "--api-key-env=GATEWAY_KEY"}, "GATEWAY_KEY"},
+		{"unique prefix", []string{"dashboard", "--api-key", "GATEWAY_KEY"}, "GATEWAY_KEY"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parsed, help, err := parseCLIArgs(tt.args)
+			if err != nil || help != "" || parsed.apiKeyEnv != tt.want {
+				t.Fatalf("apiKeyEnv=%q help=%q err=%v, want %q", parsed.apiKeyEnv, help, err, tt.want)
+			}
+		})
+	}
+	if parsed, _, err := parseCLIArgs([]string{"dashboard", "--enable-launch"}); err != nil || !parsed.enableLaunch || parsed.apiKeyEnv != "OPENROUTER_API_KEY" {
+		t.Fatalf("enableLaunch=%v apiKeyEnv=%q err=%v", parsed.enableLaunch, parsed.apiKeyEnv, err)
+	}
+	if _, _, err := parseCLIArgs([]string{"dashboard", "--api-key-env"}); err == nil {
+		t.Fatal("--api-key-env without a value must be a usage error")
+	}
+}
+
+func TestCLIDashboardHelpDocumentsLaunch(t *testing.T) {
+	code, stdout, stderr := invokeCLI(t, context.Background(), "dashboard", "--help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("dashboard --help code=%d stderr=%q", code, stderr)
+	}
+	for _, want := range []string{"--enable-launch", "--api-key-env", "--port", "POST /api/launch", "read-only unless launch is opted in"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("dashboard --help missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestCLIRejectsEnableLaunchOnSiblingCommands(t *testing.T) {
+	base := t.TempDir()
+	manifest := filepath.Join(base, "campaign.json")
+	if err := os.WriteFile(manifest, []byte(`{"version":1,"models":["demo/offline"],"agents":[{"id":"pi","kind":"pi"}],"tasks":[{"id":"task","prompt":"do it","image":"fixture","evaluation":{"tests":[{"id":"check","score":1,"command":["python3","check.py"]}]}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	artifacts := filepath.Join(base, "artifacts")
+	for _, args := range [][]string{
+		{"--artifacts", artifacts, "list", "--enable-launch"},
+		{"--artifacts", artifacts, "validate", manifest, "--enable-launch"},
+		{"--artifacts", artifacts, "run", manifest, "--enable-launch"},
+		{"--artifacts", artifacts, "rerun", "id", "--enable-launch"},
+		{"--artifacts", artifacts, "questions", "--enable-launch"},
+	} {
+		code, _, stderr := invokeCLI(t, context.Background(), args...)
+		if code != 2 || !strings.Contains(stderr, "unrecognized arguments") || !strings.Contains(stderr, "--enable-launch") {
+			t.Errorf("args %q returned code=%d stderr=%q", args, code, stderr)
+		}
+	}
+	if _, err := os.Stat(artifacts); !os.IsNotExist(err) {
+		t.Fatalf("rejected arguments created artifact storage: stat err=%v", err)
+	}
+}

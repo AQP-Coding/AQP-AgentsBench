@@ -165,6 +165,14 @@ func setDefault(r Record, key string, value any) {
 	}
 }
 
+// modelError marks a model-ID validation failure so callers (the dashboard
+// launch endpoint) can tell it apart from other manifest errors. Its text is the
+// wrapped error's, so CLI output is unchanged.
+type modelError struct{ err error }
+
+func (e *modelError) Error() string { return e.err.Error() }
+func (e *modelError) Unwrap() error { return e.err }
+
 // LoadCampaign reads and validates a strict version-1 manifest, resolves input
 // paths relative to the manifest, and supplies defaults for omitted optional fields.
 // It does not start Docker, open the artifact store, or make model requests.
@@ -246,14 +254,14 @@ func LoadCampaignWithBaseDir(manifestPath, baseDir string) (Record, error) {
 	seen := map[string]bool{}
 	for _, model := range models {
 		if err = checkText(model, "model"); err != nil {
-			return nil, err
+			return nil, &modelError{err}
 		}
 		m := text(model)
 		if !nativeModels && !strings.Contains(m, "/") {
-			return nil, fmt.Errorf("Use OpenRouter model IDs in provider/model form")
+			return nil, &modelError{fmt.Errorf("Use OpenRouter model IDs in provider/model form")}
 		}
 		if seen[m] {
-			return nil, fmt.Errorf("Duplicate models")
+			return nil, &modelError{fmt.Errorf("Duplicate models")}
 		}
 		seen[m] = true
 	}

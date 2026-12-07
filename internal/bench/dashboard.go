@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"strconv"
@@ -35,10 +36,13 @@ type Dashboard struct {
 	store          *Store
 	send           responseSender
 	launchEnabled  bool
-	csrfToken      string
-	manager        *jobManager
-	closeOnce      sync.Once
-	closeErr       error
+	// allowCustomModel is the catalog model policy that /api/catalog reports and
+	// the launch endpoint enforces.
+	allowCustomModel bool
+	csrfToken        string
+	manager          *jobManager
+	closeOnce        sync.Once
+	closeErr         error
 }
 
 // NewDashboard starts a GET-only server bound to 127.0.0.1 with default catalog
@@ -95,6 +99,7 @@ func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (
 	d := &Dashboard{
 		benchmarksRoot: root, catalog: newModelCatalog(fetcher), store: store,
 		send: send, launchEnabled: options.EnableLaunch, csrfToken: csrfToken,
+		allowCustomModel: allowCustomModel && !options.disallowCustomModel,
 	}
 	if options.EnableLaunch {
 		d.manager = newJobManager(store, options)
@@ -128,13 +133,23 @@ func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (
 	return d, nil
 }
 
+// indexHTML returns the page. When launch is enabled it embeds the CSRF token
+// in a meta tag the frontend reads; a read-only dashboard embeds nothing.
+func (d *Dashboard) indexHTML() string {
+	if !d.launchEnabled {
+		return dashboardHTML
+	}
+	meta := `<meta name="csrf-token" content="` + html.EscapeString(d.csrfToken) + `">`
+	return strings.Replace(dashboardHTML, "<title>", meta+"\n<title>", 1)
+}
+
 // serveGet handles every read-only route.
 func (d *Dashboard) serveGet(w http.ResponseWriter, r *http.Request) {
 	send := d.send
 	path := r.URL.EscapedPath()
 	switch path {
 	case "/":
-		send(w, 200, dashboardHTML, "text/html")
+		send(w, 200, d.indexHTML(), "text/html")
 	case "/app.js":
 		send(w, 200, dashboardScript, "application/javascript")
 	case "/api/runs":
@@ -154,15 +169,10 @@ func (d *Dashboard) serveGet(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, catalogResponse{
 			Benchmarks:            benchmarks,
 			Models:                models,
-			AllowCustomModel:      allowCustomModel,
+			AllowCustomModel:      d.allowCustomModel,
+			LaunchEnabled:         d.launchEnabled,
 			ModelCatalogAvailable: available,
 		}, "application/json")
-	case "/api/csrf":
-		if !d.launchEnabled {
-			send(w, 404, Record{"error": "Not found"}, "application/json")
-			return
-		}
-		send(w, 200, csrfResponse{CSRFToken: d.csrfToken, LaunchEnabled: true}, "application/json")
 	default:
 		if d.launchEnabled && strings.HasPrefix(path, "/api/jobs/") {
 			d.handleJob(w, r)
