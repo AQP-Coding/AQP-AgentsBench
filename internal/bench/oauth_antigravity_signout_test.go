@@ -157,3 +157,77 @@ func TestRunCampaignAntigravityRecordsVerifiedSignOut(t *testing.T) {
 		t.Fatalf("expected logout and verification ACP processes: %q", steps)
 	}
 }
+
+// slowSignOutRuntime never answers ACP logout and records the context state
+// of every Exec, to prove the wipe gets its own deadline.
+type slowSignOutRuntime struct {
+	acpScriptRuntime
+	ctxErrs []error
+}
+
+func (r *slowSignOutRuntime) Exec(ctx context.Context, id string, command []string, timeout time.Duration) (ExecResult, error) {
+	r.mu.Lock()
+	r.ctxErrs = append(r.ctxErrs, ctx.Err())
+	r.mu.Unlock()
+	return r.acpScriptRuntime.Exec(ctx, id, command, timeout)
+}
+
+func TestCleanupContainerOAuthWipeKeepsItsOwnDeadlineAfterSlowSignOut(t *testing.T) {
+	previousTimeout, previousBudget := antigravitySignOutTimeout, containerOAuthSignOutBudget
+	antigravitySignOutTimeout, containerOAuthSignOutBudget = time.Second, 200*time.Millisecond
+	defer func() { antigravitySignOutTimeout, containerOAuthSignOutBudget = previousTimeout, previousBudget }()
+	runtime := &slowSignOutRuntime{acpScriptRuntime: acpScriptRuntime{
+		scriptedExecRuntime: scriptedExecRuntime{script: cleanupScript(nil, nil)}, reply: signedOutAgy(map[string]Record{"logout": nil})}}
+	started := time.Now()
+	err := cleanupContainerOAuth(runtime, "cid", "antigravity", nil)
+	if err == nil || !strings.Contains(err.Error(), "Antigravity ACP logout timed out: sign-out budget exhausted") {
+		t.Fatalf("slow sign-out must fail on the budget: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 900*time.Millisecond {
+		t.Fatalf("the budget (200ms) must stop sign-out before the 1s reply timeout: %s", elapsed)
+	}
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if len(runtime.ctxErrs) != 2 || runtime.ctxErrs[0] != nil || runtime.ctxErrs[1] != nil {
+		t.Fatalf("wipe and check must run with a live context: %v", runtime.ctxErrs)
+	}
+}
+
+func TestRunCampaignAntigravityFailedSignOutFailsRunButKeepsEvaluation(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	spy := &stillSignedInSpyRuntime{antigravitySpyRuntime{runnerTestRuntime: newRunnerTestRuntime()}}
+	results, err := RunCampaign(context.Background(), antigravityCampaign(t, false), store, RunOptions{
+		AllowContainerOAuth: true,
+		RuntimeFactory:      func() (Runtime, error) { return spy, nil },
+		OAuthLogin:          func(context.Context, Runtime, string, string, []string, string, func(string)) error { return nil },
+		AdapterFactory: func(_ Runtime, cid string, _ []string, _ string) AgentAdapter {
+			return antigravityTestAdapter(func(context.Context, string, string, EventHandler, AskHandler) error { return nil })
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := results[0]
+	cleanup := object(result["credential_cleanup"])
+	if text(result["status"]) != "infrastructure_failed" || result["infrastructure_incidents"] != true || cleanup["status"] != "failed" ||
+		!strings.Contains(text(cleanup["error"]), "Antigravity session/new succeeded after logout") {
+		t.Fatalf("a failed sign-out must fail the run and be recorded: %#v", result)
+	}
+	if object(result["evaluation"])["score_percent"] == nil {
+		t.Fatalf("evaluation still runs: %#v", result["evaluation"])
+	}
+}
+
+// stillSignedInSpyRuntime answers ACP sign-out as if logout did not take effect.
+type stillSignedInSpyRuntime struct{ antigravitySpyRuntime }
+
+func (r *stillSignedInSpyRuntime) Spawn(ctx context.Context, id string, argv []string, capture bool) (Process, error) {
+	if len(argv) > 1 && argv[1] == "acp" && !strings.Contains(strings.Join(argv, " "), "--login") {
+		return fakeAgyACP(signedOutAgy(map[string]Record{"session/new": {"result": Record{"sessionId": "s1"}}})), nil
+	}
+	return r.antigravitySpyRuntime.Spawn(ctx, id, argv, capture)
+}

@@ -279,9 +279,15 @@ func scanOAuthLoginOutput(data []byte, atEOF bool) (int, []byte, error) {
 // room for logout to reach Google. Tests shorten it.
 var antigravitySignOutTimeout = 20 * time.Second
 
+// containerOAuthSignOutBudget bounds the whole sign-out phase of a cleanup
+// (Antigravity: two ACP processes; Claude Code: logout and status). The wipe
+// that follows has its own deadline. Tests shorten it.
+var containerOAuthSignOutBudget = 100 * time.Second
+
 // antigravityACPClient is a minimal JSON-RPC client for one short-lived
 // `agy acp` process used only for sign-out and its verification.
 type antigravityACPClient struct {
+	ctx      context.Context
 	process  Process
 	waitDone *adapterProcessWatcher
 	stdin    io.WriteCloser
@@ -302,7 +308,7 @@ func startAntigravityACP(ctx context.Context, runtimeHandle Runtime, container, 
 		}
 		return nil, errors.New("start Antigravity ACP sign-out: process has no stdin or stdout")
 	}
-	client := &antigravityACPClient{process: process, waitDone: adapterWaitProcess(process), stdin: process.Stdin(),
+	client := &antigravityACPClient{ctx: ctx, process: process, waitDone: adapterWaitProcess(process), stdin: process.Stdin(),
 		stdout: process.Stdout(), records: make(chan Record), stop: make(chan struct{})}
 	if stderr := process.Stderr(); stderr != nil {
 		go func() { _, _ = io.Copy(io.Discard, stderr) }()
@@ -327,7 +333,8 @@ func startAntigravityACP(ctx context.Context, runtimeHandle Runtime, container, 
 }
 
 // call sends one request and waits for its reply, rejecting agent requests.
-// A closed stream or no reply within antigravitySignOutTimeout is an error.
+// A closed stream, no reply within antigravitySignOutTimeout, or the end of the
+// sign-out budget (the client's context) is an error.
 func (c *antigravityACPClient) call(method string, params Record) (Record, error) {
 	c.nextID++
 	id := c.nextID
@@ -340,6 +347,8 @@ func (c *antigravityACPClient) call(method string, params Record) (Record, error
 		select {
 		case <-timer.C:
 			return nil, fmt.Errorf("Antigravity ACP %s timed out after %s", method, antigravitySignOutTimeout)
+		case <-c.ctx.Done():
+			return nil, fmt.Errorf("Antigravity ACP %s timed out: sign-out budget exhausted", method)
 		case record, ok := <-c.records:
 			if !ok {
 				return nil, fmt.Errorf("Antigravity ACP closed before replying to %s", method)
@@ -428,10 +437,12 @@ func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, comman
 	if runtimeHandle == nil || container == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	// Sign-out gets a bounded budget of its own, so a hung agent process cannot
+	// use up the time the wipe and its check need.
+	ctx, cancel := context.WithTimeout(context.Background(), containerOAuthSignOutBudget)
 	defer cancel()
 	var failures []error
-	run := func(name string, argv []string) (ExecResult, bool) {
+	run := func(ctx context.Context, name string, argv []string) (ExecResult, bool) {
 		result, err := runtimeHandle.Exec(ctx, container, argv, 15*time.Second)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", name, err))
@@ -451,10 +462,10 @@ func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, comman
 			executable = command[0]
 		}
 		paths = []string{"/home/agent/.claude", "/home/agent/.claude.json"}
-		if logout, ok := run("claude auth logout", []string{executable, "auth", "logout"}); ok {
+		if logout, ok := run(ctx, "claude auth logout", []string{executable, "auth", "logout"}); ok {
 			if logout.ReturnCode != 0 {
 				failures = append(failures, fmt.Errorf("claude auth logout exited with code %d: %s", logout.ReturnCode, strings.TrimSpace(logout.Stderr)))
-			} else if status, ok := run("claude auth status", []string{executable, "auth", "status", "--json"}); ok {
+			} else if status, ok := run(ctx, "claude auth status", []string{executable, "auth", "status", "--json"}); ok {
 				var state Record
 				if err := decodeJSON([]byte(status.Stdout), &state); err != nil || state["loggedIn"] != false {
 					failures = append(failures, errors.New("claude auth status after logout does not report loggedIn: false"))
@@ -462,11 +473,13 @@ func cleanupContainerOAuth(runtimeHandle Runtime, container, kind string, comman
 			}
 		}
 	}
-	if wipe, ok := run("rm -rf", append([]string{"rm", "-rf"}, paths...)); ok && wipe.ReturnCode != 0 {
+	wipeCtx, wipeCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer wipeCancel()
+	if wipe, ok := run(wipeCtx, "rm -rf", append([]string{"rm", "-rf"}, paths...)); ok && wipe.ReturnCode != 0 {
 		failures = append(failures, fmt.Errorf("rm -rf exited with code %d: %s", wipe.ReturnCode, strings.TrimSpace(wipe.Stderr)))
 	}
 	check := append([]string{"sh", "-c", `for p in "$@"; do if [ -e "$p" ]; then echo "$p"; exit 1; fi; done`, "sh"}, paths...)
-	if remain, ok := run("credential file check", check); ok && remain.ReturnCode != 0 {
+	if remain, ok := run(wipeCtx, "credential file check", check); ok && remain.ReturnCode != 0 {
 		failures = append(failures, fmt.Errorf("credential files remain: %s", strings.TrimSpace(remain.Stdout)))
 	}
 	return errors.Join(failures...)
