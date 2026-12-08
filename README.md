@@ -55,7 +55,7 @@ For an installed CLI, use `go install ./cmd/aqp-bench`, add your Go binary direc
 
 ## Terminal UI
 
-`aqp-bench tui` opens a full-screen terminal UI over the same artifact directory: a live runs list with filtering and a scrollable run report. It reads the local store directly and needs an interactive terminal. This first slice is read-only; see [docs/tui.md](docs/tui.md) for keys, supported sizes, `NO_COLOR`, and what is still to come.
+`aqp-bench tui` opens a full-screen terminal UI over the same artifact directory: a live runs list with filtering, readable run reports, a live agent view, questions and stop, and launching benchmark campaigns (`l`; `--api-key-env` and `--allow-container-oauth` work as for `run`, and container login codes are entered in the TUI). It reads the local store directly and needs an interactive terminal; see [docs/tui.md](docs/tui.md) for keys, supported sizes and `NO_COLOR`.
 
 ## Human input and stopping
 

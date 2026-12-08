@@ -72,6 +72,9 @@ type catalogResponse struct {
 // that /api/catalog reports and the launch endpoint enforces.
 const allowCustomModel = true
 
+// defaultBenchmarksRoot is where the dashboard and the TUI look for campaigns.
+const defaultBenchmarksRoot = "./benchmarks"
+
 // DiscoverBenchmarks returns safe catalog entries under a benchmark root; invalid entries are skipped.
 func DiscoverBenchmarks(root string) ([]CatalogBenchmark, error) {
 	benchmarks, _, err := discoverCatalog(root)

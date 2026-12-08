@@ -6,7 +6,7 @@
 aqp-bench --artifacts /tmp/aqp-demo tui
 ```
 
-`--artifacts` is a root option and goes before the command, like every other `aqp-bench` command; the default is `.aqp-bench`. `tui` has no `--json` option. Without an interactive terminal on both stdin and stdout it exits with code 2 and `Error: aqp-bench tui needs an interactive terminal; use aqp-bench list or aqp-bench show instead`, without opening the store.
+`--artifacts` is a root option and goes before the command, like every other `aqp-bench` command; the default is `.aqp-bench`. `tui` has no `--json` option. It accepts `--api-key-env API_KEY_ENV` (default `OPENROUTER_API_KEY`) and `--allow-container-oauth`, which mean the same as for `aqp-bench run` and apply to campaigns launched from the TUI (see below). Without an interactive terminal on both stdin and stdout it exits with code 2 and `Error: aqp-bench tui needs an interactive terminal; use aqp-bench list or aqp-bench show instead`, without opening the store.
 
 ## What it shows
 
@@ -27,6 +27,8 @@ Stored text (task names, errors, agent output) passes through the same cleaning 
 | `a` | Open the live agent view of the selected run (from the list or the report) |
 | `u` | Open the questions view (listed only while questions are pending) |
 | `x` | Stop the selected run (listed only for a preparing or running run) |
+| `l` | Launch a campaign (see below) |
+| `o` | Enter the container login code when one is awaited |
 | `Esc` | Back to the list; clear the filter |
 | `Tab` | Switch between list and report |
 | `/` | Filter by task, agent, model, status, or ID; `Enter` keeps it, `Esc` clears it |
@@ -87,10 +89,18 @@ A footer badge such as `? 2 questions pending` counts the pending human question
 
 **Stopping.** `x` on a preparing or running run opens a confirmation naming the run (short ID, task, agent, model): the agent stops and its workspace is still evaluated. `y` confirms; `n` or `Esc` cancels; any other key is ignored. For any other run the footer says why stop is unavailable. It uses the same rule and marker as `aqp-bench stop`.
 
-## Not in this slice yet
+## Launching campaigns
 
-The TUI cannot yet launch campaigns; this is planned next in [#31](https://github.com/AQP-Coding/AQP-AgentsBench/issues/31). Use `aqp-bench run` meanwhile.
+`l` opens the launch view in three steps: choose a benchmark (the same catalog the dashboard lists, discovered under `./benchmarks` relative to the directory you start `aqp-bench` from), choose or type a model, then confirm with `Enter`. In the model step `↑` `↓` pick from the catalog models (the campaign's own models plus the OpenRouter list when reachable) and any typed text filters them; a typed model outside the catalog is allowed under the same default policy as the dashboard. `Esc` goes back one step. The same validation as the dashboard runs before anything starts, and its messages (unknown benchmark, invalid model, custom-model policy) appear in the view.
+
+A launched campaign runs inside the TUI process, with a context the TUI owns, through the same runner as `aqp-bench run`. Its messages go to the launch log below the steps, and its runs appear in the list through the normal store refresh. Credentials follow `run`: a campaign that needs the model gateway reads the key from the `--api-key-env` variable and refuses to start with `Set the explicitly selected API-key environment variable NAME` when it is empty; a campaign for Antigravity or Claude Code refuses to start unless `--allow-container-oauth` was given. Without the launch callbacks (never the case for `aqp-bench tui`) key `l` is hidden.
+
+**Container login.** When a launched campaign signs in inside a container, the footer shows `login code needed` and a dialog opens with the login URL lines. Open the URL in a browser, paste the code and press `Enter`. The code is shown as dots, sent only to that campaign's login input, and never kept in the model, the log, notifications or the store. `Esc` closes the dialog for later and `o` reopens it.
+
+**Quitting.** With launched campaigns running, `q` or `Ctrl+C` asks first: `y` stops them, waits (up to 90 seconds) while they clean up their containers (`Stopping…`) and then exits; `n` or `Esc` returns. With nothing running, quitting is immediate.
+
+Known limits: the URL in the login dialog is wrapped at the dialog width, so copy it from the launch log (`l`) or widen the terminal if the terminal cannot join wrapped lines; the dialog cannot tell a login that failed from one still waiting, so `Esc` it and check the log.
 
 ## Development
 
-The TUI lives in `internal/tui` and does not import `internal/bench` (which starts it). `internal/bench/cli.go` hands it callbacks for pending questions, answering and stopping (`answerRequest` and `stopRun`, the same functions behind `aqp-bench answer` and `stop`), the store (which also serves `EventsAfter` for the agent view) and exported adapters, `TUIRunTable`, `TUIRenderRun` and `TUIAgentHeader`, which delegate to the shared renderer. Model tests run without a terminal.
+The TUI lives in `internal/tui` and does not import `internal/bench` (which starts it). `internal/bench/cli.go` hands it callbacks for launching (`tui_launch.go`, built on the dashboard's catalog scan and manifest preparation), pending questions, answering and stopping (`answerRequest` and `stopRun`, the same functions behind `aqp-bench answer` and `stop`), the store (which also serves `EventsAfter` for the agent view) and exported adapters, `TUIRunTable`, `TUIRenderRun` and `TUIAgentHeader`, which delegate to the shared renderer. Model tests run without a terminal.

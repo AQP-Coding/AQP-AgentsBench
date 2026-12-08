@@ -133,6 +133,9 @@ func (m *Model) frame() string {
 	l := m.lay()
 	if l.tooSmall {
 		msg := fmt.Sprintf("Terminal too small (%dx%d). Need at least %dx%d.\nResize, or press q to quit.", m.width, m.height, minWidth, minHeight)
+		if m.quitDlg != nil {
+			msg = ansi.Strip(strings.Join(m.quitLines(), "\n"))
+		}
 		return clampBlock(strings.Split(msg, "\n"), m.width, m.height)
 	}
 	lines := m.headerLines(l)
@@ -186,6 +189,12 @@ func (m *Model) footerLines() []string {
 		if badge := m.questionBadge(); badge != "" {
 			status += styleMuted.Render(" · ") + styleWarn.Render("? "+badge)
 		}
+		if m.ls.Running > 0 {
+			status += styleMuted.Render(" · ") + styleAccent.Render(fmt.Sprintf("▶ %d launched running", m.ls.Running))
+		}
+		if m.ls.LoginPending > 0 {
+			status += styleMuted.Render(" · ") + styleWarn.Render("login code needed")
+		}
 	}
 	return []string{truncate(status, m.width), truncate(m.keyHints(), m.width)}
 }
@@ -195,6 +204,14 @@ type hint struct{ key, label string }
 func (m *Model) keyHints() string {
 	var hints []hint
 	switch {
+	case m.quitDlg != nil:
+		if m.quitDlg.stopping {
+			hints = []hint{{"…", "stopping"}}
+		} else {
+			hints = []hint{{"y", "stop and quit"}, {"n Esc", "back"}}
+		}
+	case m.code != nil:
+		hints = []hint{{"type", "code"}, {"Enter", "send"}, {"Esc", "later"}}
 	case m.modal != nil || m.stop != nil:
 		hints = m.questionHints()
 	case m.filtering:
@@ -203,6 +220,8 @@ func (m *Model) keyHints() string {
 		hints = []hint{{"?", "close help"}, {"q", "quit"}}
 	case m.focus == focusQuestions:
 		hints = m.questionHints()
+	case m.focus == focusLaunch:
+		hints = m.launchHints()
 	case m.focus == focusAgent:
 		hints = []hint{{"↑↓", "scroll"}, {"End", "follow"}, {"t", "thinking"}, {"e", "tools"}}
 		if len(m.pendingFor(m.agent.runID)) > 0 {
@@ -231,6 +250,12 @@ func (m *Model) keyHints() string {
 // listActionHints lists u (questions) and x (stop) only where they apply.
 func (m *Model) listActionHints() []hint {
 	var hints []hint
+	if m.launchEnabled() {
+		hints = append(hints, hint{"l", "launch"})
+	}
+	if m.ls.LoginPending > 0 {
+		hints = append(hints, hint{"o", "login code"})
+	}
 	if len(m.questions) > 0 {
 		hints = append(hints, hint{"u", "questions"})
 	}
@@ -242,6 +267,10 @@ func (m *Model) listActionHints() []hint {
 
 func (m *Model) mainLines(l layout) []string {
 	switch {
+	case m.quitDlg != nil:
+		return m.quitLines()
+	case m.code != nil:
+		return m.codeLines()
 	case m.modal != nil:
 		return m.modalLines(l)
 	case m.stop != nil:
@@ -252,6 +281,9 @@ func (m *Model) mainLines(l layout) []string {
 	}
 	if m.focus == focusQuestions {
 		return m.questionLines(l)
+	}
+	if m.focus == focusLaunch {
+		return m.launchLines(l)
 	}
 	if m.focus == focusAgent {
 		return m.agentLines(l)
@@ -280,6 +312,8 @@ func helpLines() []string {
 		{"a", "open the live agent view of the selected run"},
 		{"u", "questions view; in the agent view, answer the run's question"},
 		{"x", "stop the selected run (preparing or running only)"},
+		{"l", "launch a campaign: benchmark, model, confirm (when enabled)"},
+		{"o", "enter the container login code when one is awaited"},
 		{"r", "questions view: this run only / all runs"},
 		{"t  e", "agent view: show or hide thinking, tool details"},
 		{"End  G", "agent view: follow new events (any scroll up pauses)"},
@@ -287,7 +321,7 @@ func helpLines() []string {
 		{"Tab", "switch between list and report"},
 		{"/", "filter by task, agent, model or status"},
 		{"?", "show or hide this help"},
-		{"q  Ctrl+C", "quit"},
+		{"q  Ctrl+C", "quit (asks first while launched campaigns run)"},
 	}
 	lines := []string{styleTitle.Render("Keys")}
 	for _, r := range rows {
