@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AQP-Coding/AQP-AgentsBench/internal/tui"
 	"github.com/charmbracelet/colorprofile"
@@ -789,13 +790,21 @@ func tuiTerminal(stdout io.Writer) bool {
 // bench (bench starts it), so the shared readable renderer reaches it through
 // the exported TUIRenderRun and TUIRunTable adapters below.
 func runTUI(ctx context.Context, store *Store, artifacts string, in io.Reader, out io.Writer) error {
-	return tui.Run(ctx, tui.Config{
-		Source:    store,
-		Artifacts: artifacts,
-		RunTable:  TUIRunTable,
-		RenderRun: TUIRenderRun,
-		NoColor:   os.Getenv("NO_COLOR") != "",
-	}, in, out)
+	return tui.Run(ctx, tuiConfig(store, artifacts), in, out)
+}
+
+// tuiConfig wires the TUI to the store: runs, the incremental event reader of
+// the agent view, and the shared renderers.
+func tuiConfig(store *Store, artifacts string) tui.Config {
+	return tui.Config{
+		Source:      store,
+		Events:      store,
+		Artifacts:   artifacts,
+		RunTable:    TUIRunTable,
+		RenderRun:   TUIRenderRun,
+		AgentHeader: TUIAgentHeader,
+		NoColor:     os.Getenv("NO_COLOR") != "",
+	}
 }
 
 // tuiBuffer collects rendered text and reports the pane width to the renderer.
@@ -828,4 +837,38 @@ func TUIRunTable(runs []Record, width int, color bool) []string {
 		rendered = ansi.Strip(rendered)
 	}
 	return strings.Split(rendered, "\n")
+}
+
+// TUIAgentHeader renders the agent view header of a run as three lines fitted
+// to width: agent and model, task with trial and status, and agent time with
+// the token counts the run record holds so far. For a run still in progress
+// the time is elapsed since it started, measured at now.
+func TUIAgentHeader(run Record, now time.Time, width int, color bool) []string {
+	status := text(run["status"])
+	var elapsed any
+	label := "agent time"
+	if timing, ok := run["timing"].(Record); ok {
+		elapsed = timing["agent_seconds"]
+	}
+	if started := run["started_at"]; numeric(started) && (status == "preparing" || status == "running" || status == "evaluating") {
+		elapsed, label = float64(now.UnixNano())/1e9-number(started), "elapsed"
+	}
+	metrics, _ := run["metrics"].(Record)
+	trial := ""
+	if numeric(run["trial"]) {
+		trial = " · trial " + formatNumber(run["trial"])
+	}
+	lines := []string{
+		styleTitle.Render(cleanField(run["agent"])) + styleMuted.Render(" · "+cleanField(run["model"])),
+		cleanField(run["task"]) + styleMuted.Render(trial+" · ") + statusBadge(status),
+		styleMuted.Render(label+" ") + formatDurationField(elapsed) + styleMuted.Render(" · tokens in ") + formatCount(metrics["input_tokens"]) +
+			styleMuted.Render(" / out ") + formatCount(metrics["output_tokens"]),
+	}
+	for i, line := range lines {
+		if !color {
+			line = ansi.Strip(line)
+		}
+		lines[i] = ansi.Truncate(line, width, "…")
+	}
+	return lines
 }
