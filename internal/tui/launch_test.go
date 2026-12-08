@@ -384,3 +384,25 @@ func TestOAuthCodeDialogPasteOnTheURLStepFillsTheCode(t *testing.T) {
 		t.Fatalf("codes = %q", fx.codes)
 	}
 }
+
+func TestLaunchedRunOpensItsAgentViewWhenItStartsRunning(t *testing.T) {
+	m, fx := launchModel(t)
+	press(m, "l", "enter", "down", "enter", "enter")
+	if len(fx.launches) != 1 {
+		t.Fatalf("launches = %v", fx.launches)
+	}
+	old := run("abcdef123456", "csv-report", "claude", "completed")
+	m.Update(readMsg{seq: 50, runs: []Record{old, run("fedcba654321", "csv-report", "claude", "preparing")}, at: time.Now()})
+	if m.focus == focusAgent {
+		t.Fatal("the agent view must wait until the run is running")
+	}
+	drain(m, send(m, readMsg{seq: 51, runs: []Record{old, run("fedcba654321", "csv-report", "claude", "running")}, at: time.Now()}))
+	if m.focus != focusAgent || m.agent.runID != "fedcba654321" {
+		t.Fatalf("focus = %v, agent run = %q", m.focus, m.agent.runID)
+	}
+	press(m, "esc")
+	m.Update(readMsg{seq: 52, runs: []Record{old, run("fedcba654321", "csv-report", "claude", "running")}, at: time.Now()})
+	if m.focus == focusAgent {
+		t.Fatal("after leaving it, the agent view must not reopen by itself")
+	}
+}

@@ -179,12 +179,16 @@ func (m *Model) applyLaunchResult(msg launchResultMsg) tea.Cmd {
 		if msg.err != nil {
 			lv.err = sanitizeLine(msg.err.Error())
 		} else {
-			lv.note = "✓ Launched " + lv.chosenLabel() + " with " + sanitizeLine(lv.model) + ". Its runs appear in the list as they start."
+			lv.note = "✓ Launched " + lv.chosenLabel() + " with " + sanitizeLine(lv.model) + ". Its agent view opens when the run starts."
 			lv.step, lv.err, lv.input, lv.typed, lv.model, lv.mcursor = stepBenchmark, "", "", "", "", -1
 		}
 	}
 	if msg.err != nil {
 		return nil
+	}
+	m.launchKnown = map[string]bool{}
+	for _, run := range m.runs {
+		m.launchKnown[runID(run)] = true
 	}
 	m.launchPolling = false
 	return m.startLaunchPolling()
@@ -626,4 +630,24 @@ func (m *Model) launchHints() []hint {
 		hints = append(hints, hint{"o", "login code"})
 	}
 	return append(hints, hint{"Esc", "back"}, hint{"q", "quit"})
+}
+
+// followLaunchedRun opens the agent view of the first run that appeared after
+// a launch once it is running, so the agent's work shows as it happens. It
+// waits while a dialog is open and only takes over the launch view or the list.
+func (m *Model) followLaunchedRun() tea.Cmd {
+	if m.launchKnown == nil || !m.canOpenDialog() || (m.focus != focusLaunch && m.focus != focusList) {
+		return nil
+	}
+	for _, run := range m.runs {
+		id := runID(run)
+		if m.launchKnown[id] || str(run["status"]) != "running" {
+			continue
+		}
+		m.launchKnown = nil
+		m.filter, m.selectedID = "", id
+		m.rebuild()
+		return m.openAgent()
+	}
+	return nil
 }

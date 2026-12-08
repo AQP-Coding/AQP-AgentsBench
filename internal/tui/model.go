@@ -149,6 +149,9 @@ type Model struct {
 	launchGen      int
 	launchPolling  bool
 	promptedLogins int
+	// launchKnown holds the run IDs seen when a launch succeeded; the first new
+	// run that reaches "running" opens its agent view. Nil: not following.
+	launchKnown map[string]bool
 }
 
 // New creates the model; the first read starts from Init.
@@ -254,6 +257,9 @@ func (m *Model) applyRead(msg readMsg) tea.Cmd {
 		m.runs = msg.runs
 		m.updated = msg.at
 		m.rebuild()
+		if cmd := m.followLaunchedRun(); cmd != nil {
+			return tea.Batch(cmd, m.pollAfterRead(msg))
+		}
 	}
 	if msg.qerr != nil {
 		if msg.err == nil {
@@ -263,6 +269,11 @@ func (m *Model) applyRead(msg readMsg) tea.Cmd {
 		m.questions = msg.questions
 		m.selectQuestion(m.qCursor())
 	}
+	return m.pollAfterRead(msg)
+}
+
+// pollAfterRead schedules the next store read unless a newer one is pending.
+func (m *Model) pollAfterRead(msg readMsg) tea.Cmd {
 	if msg.seq < m.seq {
 		return nil
 	}
