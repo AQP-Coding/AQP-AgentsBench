@@ -6,15 +6,16 @@ Local, outcome-based coding-agent benchmarks for **Linux x86_64**. Run task matr
 
 ## Quick start: no model key, Docker, or paid calls
 
-Requires Go 1.25 or later. The retained offline Python verifier also requires host Python 3.11 or later. From the repository root:
+Requires Go 1.26 or later. The retained offline Python verifier also requires host Python 3.11 or later. From the repository root:
 
 ```bash
 go run ./cmd/aqp-bench --artifacts /tmp/aqp-demo demo
 go run ./cmd/aqp-bench --artifacts /tmp/aqp-demo list
 go run ./cmd/aqp-bench --artifacts /tmp/aqp-demo dashboard
+go run ./cmd/aqp-bench --artifacts /tmp/aqp-demo tui
 ```
 
-Open `http://127.0.0.1:8765`. The demo reads an original CSV attachment, simulates an agent writing a report, forwards one request to a local mock provider, runs two hidden weighted checks separately, and retains results. It is explicitly marked `simulation: true`; it is **not** evidence that a real coding agent works.
+Open `http://127.0.0.1:8765` for the dashboard, or use `tui` in an interactive terminal ([docs/tui.md](docs/tui.md)). The demo reads an original CSV attachment, simulates an agent writing a report, forwards one request to a local mock provider, runs two hidden weighted checks separately, and retains results. It is explicitly marked `simulation: true`; it is **not** evidence that a real coding agent works.
 
 ### Verification levels
 
@@ -52,11 +53,17 @@ For an installed CLI, use `go install ./cmd/aqp-bench`, add your Go binary direc
 
 5. Monitor with a second terminal running `dashboard` against the same artifact directory. The dashboard polls live state and, by default, still cannot start, stop, or answer runs. Execution is opt-in via `aqp-bench dashboard --enable-launch`, which adds a CSRF-protected `POST /api/launch` and bounded server-owned background jobs; without the flag the dashboard remains read-only. With launch enabled, `GET /` embeds the per-process token as `<meta name="csrf-token">` (there is no token endpoint), and `/api/catalog` reports `launch_enabled`. Reusing an `idempotency_key` with the same request replays the job; reusing it for a different `benchmark_id` or `model` returns `409 Conflict`. Finished jobs are kept in memory only up to a bounded count. A read-only `/api/catalog` endpoint lists discovered campaigns and available models without exposing server paths.
 
+## Terminal UI
+
+`aqp-bench tui` opens a full-screen terminal UI over the same artifact directory: a live runs list with filtering, readable run reports, a live agent view, questions and stop, and launching benchmark campaigns (`l`; `--api-key-env` and `--allow-container-oauth` work as for `run`, and container login codes are entered in the TUI). It reads the local store directly and needs an interactive terminal; see [docs/tui.md](docs/tui.md) for keys, supported sizes and `NO_COLOR`.
+
 ## Human input and stopping
 
 Keep the campaign terminal running. In another terminal using the same `--artifacts` directory:
 
-`RUN_ID` and `REQUEST_ID` below are placeholders, not literal identifiers. A run ID comes from `list[].id` or `questions[].run_id`; a request ID comes from `questions[].id`. Set `ARTIFACTS` to the exact directory selected for the run.
+`RUN_ID` and `REQUEST_ID` below are placeholders, not literal identifiers. `list` and `questions` print the run ID (the full ID appears in `show`, and the first eight characters in tables) and each request ID next to a ready-to-run `answer` command. Set `ARTIFACTS` to the exact directory selected for the run.
+
+Commands print human-readable text: local `DD/MM/YYYY hh:mm:ss` timestamps, readable durations and token counts, status words, and the score first, with color only on a color-capable terminal (never with `NO_COLOR` or when piped). Add `--json` to `validate`, `run`, `demo`, `list`, `show`, `stop`, `questions`, `answer`, or `rerun` to print the stored JSON record instead, for scripts (for example `list --json` gives `[].id`, `questions --json` gives `[].run_id` and `[].id`). The SQLite store remains the only stored form of results; text is rendered from it each time.
 
 ```bash
 ARTIFACTS=.aqp-bench

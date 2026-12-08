@@ -172,8 +172,12 @@ that starts with `-` is never read as a flag. The adapter reads newline-delimite
 events until the final `result` event; a stream that closes without it fails with the
 exit code and stderr. Success is decided by `is_error`, not `subtype`: a run that is
 not logged in reports `subtype: "success"` with `is_error: true` ("Not logged in ·
-Please run /login"). Top-level `assistant` text becomes `message` events; text from
-subagents (non-null `parent_tool_use_id`) is not attributed. The result's `usage`
+Please run /login"). Assistant text becomes `message` events, `thinking` blocks become
+`thinking` events, `tool_use` blocks become `tool_call` events (tool ID, name,
+compact JSON input), and `tool_result` blocks become `tool_result` events
+(`status` `ok` or `error`, text output). Records with a `parent_tool_use_id`
+belong to a subagent and are attributed to that ID, nested under `main`. Each text
+field is capped at 4,000 bytes and marked `truncated` when shortened. The result's `usage`
 becomes an `agent_usage` event with `input_tokens`, `output_tokens`,
 `cached_read_tokens`, `cached_write_tokens`, and `thought_tokens`; `cost_usd` stays
 `null` because `total_cost_usd` is a list-price estimate, not a subscription charge,
@@ -194,6 +198,36 @@ Human callbacks run separately from readers; stop remains observable while a
 callback waits. The CLI owns counting submitted replies. Cancellation stops the
 container, not just the local `docker exec` client. A blocked host callback cannot
 be forcibly killed and must respect the enclosing CLI's cancellation lifecycle.
+
+## Activity events
+
+Besides the lifecycle events (`agent_start`, `agent_end`, `agent_usage`), adapters
+record the agent's visible activity for the live agent view: `message` (`text`),
+`thinking` (`text`), `tool_call` (`tool_id`, `name`, `input`), and `tool_result`
+(`tool_id`, `status` `ok` or `error`, `output`). Each event carries `agent_id` and
+`parent_id`, and text fields are capped at 4,000 bytes (`truncated: true` when
+shortened). Text that arrives in fragments is marked `partial: true`; consecutive
+partial events of one agent form one message. An adapter records only what its agent
+actually reports; an agent that exposes no reasoning has no `thinking` events.
+Claude Code emits complete `message`, `thinking`, `tool_call`, and `tool_result`
+blocks. Antigravity maps ACP `session/update`: `agent_message_chunk` and
+`agent_thought_chunk` become partial `message` and `thinking`, `tool_call` becomes
+`tool_call` (its `name`, or `title` when there is none, and `rawInput`), and the
+first `completed` or `failed` `tool_call_update` becomes `tool_result` (`rawOutput`
+or its text content); plans and other updates are not recorded. The `tool_call`
+and `tool_call_update` shapes were observed on `agy` 1.5.20; the chunk shapes
+follow the ACP specification. Pi maps its JSONL RPC records: `message_update` with `text_delta` and
+`thinking_delta` become partial `message` and `thinking`, `tool_execution_start`
+becomes `tool_call` (`toolName`, `args`), and `tool_execution_end` becomes
+`tool_result` (`isError` selects `error`; text from `result.content`). OpenCode maps
+its SSE `message.part.updated` and `message.part.delta` events: streamed `text` and
+`reasoning` deltas become partial `message` and `thinking`, and a `tool` part becomes
+`tool_call` when it starts running and `tool_result` when it ends `completed` (`ok`,
+`state.output`) or `error` (`state.error`). OpenCode events carry the session that
+produced them, so child sessions are attributed to their own agent ID with the
+parent already tracked. Both agents also keep their final `message`. The Pi and
+OpenCode record shapes follow their documented protocols and are not yet verified
+against a live agent.
 
 ## Attribution and measurement limits
 

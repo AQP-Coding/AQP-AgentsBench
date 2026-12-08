@@ -133,3 +133,63 @@ func TestStoreRunDirectoryRejectsInvalidIDsAndSymlinkParents(t *testing.T) {
 		t.Fatal("symlink artifact directory was accepted")
 	}
 }
+
+func TestStoreEventsAfterReturnsOrderedPagesWithSequence(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, run := range []string{"run1", "run2"} {
+		if err := store.Save(Record{"id": run, "status": "running"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 5; i++ {
+		if err := store.Event("run1", Record{"type": "message", "text": string(rune('a' + i - 1))}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			if err := store.Event("run2", Record{"type": "message", "text": "other"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	all, last, err := store.EventsAfter("run1", 0, 100)
+	if err != nil || len(all) != 5 {
+		t.Fatalf("all = %d events, err = %v", len(all), err)
+	}
+	var previous int64
+	for i, event := range all {
+		seq, ok := event["seq"].(int64)
+		if !ok || seq <= previous || event["text"] != string(rune('a'+i)) {
+			t.Fatalf("event %d = %#v (previous seq %d)", i, event, previous)
+		}
+		previous = seq
+	}
+	if last != previous {
+		t.Fatalf("last seq = %d, want %d", last, previous)
+	}
+
+	first, firstLast, err := store.EventsAfter("run1", 0, 2)
+	if err != nil || len(first) != 2 || first[0]["text"] != "a" || first[1]["text"] != "b" {
+		t.Fatalf("limited page = %#v, err = %v", first, err)
+	}
+	rest, restLast, err := store.EventsAfter("run1", firstLast, 100)
+	if err != nil || len(rest) != 3 || rest[0]["text"] != "c" || restLast != last {
+		t.Fatalf("after page = %#v last=%d, err = %v", rest, restLast, err)
+	}
+	none, noneLast, err := store.EventsAfter("run1", last, 100)
+	if err != nil || len(none) != 0 || noneLast != last {
+		t.Fatalf("nothing new = %#v last=%d err=%v", none, noneLast, err)
+	}
+	unknown, unknownLast, err := store.EventsAfter("missing", 7, 10)
+	if err != nil || len(unknown) != 0 || unknownLast != 7 {
+		t.Fatalf("unknown run = %#v last=%d err=%v", unknown, unknownLast, err)
+	}
+	other, _, err := store.EventsAfter("run2", 0, 10)
+	if err != nil || len(other) != 1 || other[0]["text"] != "other" {
+		t.Fatalf("run isolation = %#v, err = %v", other, err)
+	}
+}

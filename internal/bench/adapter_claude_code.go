@@ -40,8 +40,9 @@ func NewClaudeCodeAdapter(runtime Runtime, container string, command []string) *
 // The result's is_error decides success, because a failed login still reports
 // subtype "success". Usage from the result becomes an agent_usage event with
 // cost_usd nil: the CLI's total_cost_usd is a list-price estimate, not a
-// subscription charge. Only top-level assistant text becomes message events;
-// subagent text (non-null parent_tool_use_id) is not attributed. ask is unused.
+// subscription charge. Assistant text, thinking, tool calls, and tool results
+// become events (see adapter_events.go); records with a parent_tool_use_id are
+// attributed to that subagent under main. ask is unused.
 // A nil context uses context.Background; cancellation stops the container and returns nil.
 func (a *ClaudeCodeAdapter) Run(ctx context.Context, prompt, model string, onEvent EventHandler, _ AskHandler) error {
 	ctx = adapterContext(ctx)
@@ -162,13 +163,32 @@ func (a *ClaudeCodeAdapter) Run(ctx context.Context, prompt, model string, onEve
 // handleRecord maps one stream-json event and reports whether it ended the run.
 func (a *ClaudeCodeAdapter) handleRecord(record Record, onEvent EventHandler) (bool, error) {
 	switch text(record["type"]) {
-	case "assistant":
-		if record["parent_tool_use_id"] != nil {
-			return false, nil
+	case "assistant", "user":
+		// Subagent records carry the parent Task tool's ID; they are attributed
+		// to that subagent, nested under main.
+		agentID, parentID := "main", ""
+		if parent := text(record["parent_tool_use_id"]); parent != "" {
+			agentID, parentID = parent, "main"
 		}
 		for _, item := range array(object(record["message"])["content"]) {
-			if content := object(item); content["type"] == "text" {
-				adapterEmit(onEvent, "message", "main", "", Record{"text": content["text"]})
+			content := object(item)
+			switch text(content["type"]) {
+			case "text":
+				if text(record["type"]) == "assistant" {
+					adapterEmit(onEvent, "message", agentID, parentID, adapterLimitedFields(Record{}, "text", text(content["text"])))
+				}
+			case "thinking":
+				adapterEmit(onEvent, "thinking", agentID, parentID, adapterLimitedFields(Record{}, "text", text(content["thinking"])))
+			case "tool_use":
+				adapterEmit(onEvent, "tool_call", agentID, parentID, adapterLimitedFields(
+					Record{"tool_id": text(content["id"]), "name": text(content["name"])}, "input", adapterCompactJSON(content["input"])))
+			case "tool_result":
+				status := "ok"
+				if content["is_error"] == true {
+					status = "error"
+				}
+				adapterEmit(onEvent, "tool_result", agentID, parentID, adapterLimitedFields(
+					Record{"tool_id": text(content["tool_use_id"]), "status": status}, "output", adapterContentText(content["content"])))
 			}
 		}
 	case "result":

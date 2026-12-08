@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,12 +12,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/AQP-Coding/AQP-AgentsBench/internal/tui"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
 )
 
 // cliProgram keeps usage and error prefixes consistent across command entry points.
 const cliProgram = "aqp-bench"
 
-var cliCommands = []string{"validate", "run", "demo", "list", "show", "stop", "questions", "answer", "rerun", "dashboard"}
+var cliCommands = []string{"validate", "run", "demo", "list", "show", "stop", "questions", "answer", "rerun", "dashboard", "tui"}
 
 // Match argparse's negative-number positional syntax, not arbitrary dash-prefixed text.
 var cliNegativeNumber = regexp.MustCompile(`^-(?:[0-9]+|[0-9]*\.[0-9]+)$`)
@@ -27,6 +34,8 @@ type cliArgs struct {
 	port                                                  int
 	allowContainerOAuth                                   bool
 	enableLaunch                                          bool
+	// json prints the stored JSON record instead of human-readable text.
+	json bool
 }
 
 type cliParseError struct {
@@ -43,21 +52,25 @@ func rootUsage() string {
 func commandUsage(command string) string {
 	switch command {
 	case "validate":
-		return "aqp-bench validate [-h] manifest"
+		return "aqp-bench validate [-h] [--json] manifest"
 	case "run":
-		return "aqp-bench run [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] manifest"
+		return "aqp-bench run [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] [--json] manifest"
 	case "show":
-		return "aqp-bench show [-h] run_id"
+		return "aqp-bench show [-h] [--json] run_id"
 	case "stop":
-		return "aqp-bench stop [-h] run_id"
+		return "aqp-bench stop [-h] [--json] run_id"
 	case "questions":
-		return "aqp-bench questions [-h] [--run-id RUN_ID]"
+		return "aqp-bench questions [-h] [--run-id RUN_ID] [--json]"
 	case "answer":
-		return "aqp-bench answer [-h] run_id request_id reply"
+		return "aqp-bench answer [-h] [--json] run_id request_id reply"
 	case "rerun":
-		return "aqp-bench rerun [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] run_id"
+		return "aqp-bench rerun [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] [--json] run_id"
 	case "dashboard":
 		return "aqp-bench dashboard [-h] [--port PORT] [--api-key-env API_KEY_ENV] [--enable-launch]"
+	case "demo", "list":
+		return "aqp-bench " + command + " [-h] [--json]"
+	case "tui":
+		return "aqp-bench tui [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth]"
 	default:
 		return "aqp-bench " + command + " [-h]"
 	}
@@ -67,7 +80,7 @@ func rootHelp() string {
 	return "usage: " + cliProgram + " [-h] [--artifacts ARTIFACTS] {" + strings.Join(cliCommands, ",") + "} ...\n\n" +
 		"Local coding-agent benchmarks; Linux x86_64\n\n" +
 		"positional arguments:\n" +
-		"  {validate,run,demo,list,show,stop,questions,answer,rerun,dashboard}\n" +
+		"  {validate,run,demo,list,show,stop,questions,answer,rerun,dashboard,tui}\n" +
 		"    validate            Validate a campaign without model calls or Docker\n" +
 		"    run                 Run a campaign; requires prepared Docker images and an explicit API key\n" +
 		"    demo                Offline simulation: mock provider and trusted local execution, no Docker or paid calls\n" +
@@ -77,7 +90,8 @@ func rootHelp() string {
 		"    questions           Show pending human requests and complete choice metadata\n" +
 		"    answer              Submit one human reply; structured question replies use JSON\n" +
 		"    rerun               Explicitly rerun a retained definition as a new linked run\n" +
-		"    dashboard           Serve loopback-only live monitoring; read-only unless launch is opted in\n\n" +
+		"    dashboard           Serve loopback-only live monitoring; read-only unless launch is opted in\n" +
+		"    tui                 Interactive terminal UI for retained runs; needs an interactive terminal\n\n" +
 		"options:\n" +
 		"  -h, --help            show this help message and exit\n" +
 		"  --artifacts ARTIFACTS Local persistent artifact directory\n"
@@ -87,6 +101,9 @@ func commandHelp(command string) string {
 	usage := commandUsage(command)
 	common := "usage: " + usage + "\n\n"
 	options := "  -h, --help            show this help message and exit\n"
+	if command != "dashboard" && command != "tui" {
+		options += "  --json                Print the stored JSON instead of human-readable text\n"
+	}
 	switch command {
 	case "validate":
 		return common + "Validate a campaign without model calls or Docker\n\npositional arguments:\n  manifest\n\noptions:\n" + options
@@ -108,6 +125,8 @@ func commandHelp(command string) string {
 		return common + "Explicitly rerun a retained definition as a new linked run\n\npositional arguments:\n  run_id\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n  --allow-container-oauth\n                        Opt in to ephemeral per-run OAuth login inside Antigravity and Claude Code containers\n"
 	case "dashboard":
 		return common + "Serve loopback-only live monitoring; read-only unless launch is opted in\n\noptions:\n" + options + "  --port PORT\n  --api-key-env API_KEY_ENV\n                        Environment variable containing the gateway key resolved server-side for launches\n  --enable-launch\n                        Opt in to POST /api/launch and bounded server-owned background runs\n"
+	case "tui":
+		return common + "Interactive terminal UI for retained runs: list, filter and read reports with live refresh, follow agents, answer questions, stop runs, and launch benchmark campaigns (key l). Needs an interactive terminal; use --artifacts before the command to choose the store.\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n                        Environment variable containing the provider key for launched campaigns (default OPENROUTER_API_KEY)\n  --allow-container-oauth\n                        Opt in to ephemeral per-run OAuth login inside Antigravity and Claude Code containers for launched campaigns (the login code is entered in the TUI)\n"
 	default:
 		return rootHelp()
 	}
@@ -210,15 +229,19 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 			var allowed []string
 			switch parsed.command {
 			case "run", "rerun":
-				allowed = []string{"--api-key-env", "--allow-container-oauth"}
+				allowed = []string{"--api-key-env", "--allow-container-oauth", "--json"}
 			case "questions":
-				allowed = []string{"--run-id"}
+				allowed = []string{"--run-id", "--json"}
 			case "dashboard":
 				allowed = []string{"--port", "--api-key-env", "--enable-launch"}
+			case "tui":
+				allowed = []string{"--api-key-env", "--allow-container-oauth"}
+			default:
+				allowed = []string{"--json"}
 			}
 			token = canonicalCLIOption(token, allowed...)
 			remaining[i] = token
-			if (parsed.command == "run" || parsed.command == "rerun") && token == "--allow-container-oauth" {
+			if (parsed.command == "run" || parsed.command == "rerun" || parsed.command == "tui") && token == "--allow-container-oauth" {
 				parsed.allowContainerOAuth = true
 				continue
 			}
@@ -226,9 +249,13 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 				parsed.enableLaunch = true
 				continue
 			}
+			if parsed.command != "dashboard" && parsed.command != "tui" && token == "--json" {
+				parsed.json = true
+				continue
+			}
 			option := ""
 			for _, name := range allowed {
-				if name != "--allow-container-oauth" && name != "--enable-launch" && (token == name || strings.HasPrefix(token, name+"=")) {
+				if name != "--allow-container-oauth" && name != "--enable-launch" && name != "--json" && (token == name || strings.HasPrefix(token, name+"=")) {
 					option = name
 					break
 				}
@@ -320,6 +347,15 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 130
 	}
 	writeJSON := func(value any) error { return json.NewEncoder(stdout).Encode(value) }
+	// emit prints JSON with --json and human-readable text otherwise; text gets
+	// colors only on a color-capable terminal.
+	emit := func(value any, render func(io.Writer)) error {
+		if parsed.json {
+			return writeJSON(value)
+		}
+		render(cliOutput(stdout, nil))
+		return nil
+	}
 	writeError := func(err error) int {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return 130
@@ -345,7 +381,8 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		if err := writeJSON(Record{"valid": true, "runs": len(ExpandRuns(campaign)), "warnings": warnings}); err != nil {
+		planned := len(ExpandRuns(campaign))
+		if err := emit(Record{"valid": true, "runs": planned, "warnings": warnings}, func(w io.Writer) { renderValidation(w, planned, warnings) }); err != nil {
 			return writeError(err)
 		}
 		return 0
@@ -374,12 +411,13 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			APIKey:              key,
 			AllowContainerOAuth: parsed.allowContainerOAuth,
 			OAuthInput:          os.Stdin,
-			Notify:              func(message string) { fmt.Fprintln(stderr, message) },
+			Notify:              cliNotify(stderr, parsed.json),
 		})
 		if runErr != nil {
 			return writeError(runErr)
 		}
-		if err := writeJSON(Record{"runs": results, "aggregate": Aggregate(results)}); err != nil {
+		aggregate := Aggregate(results)
+		if err := emit(Record{"runs": results, "aggregate": aggregate}, func(w io.Writer) { renderCampaign(w, results, aggregate) }); err != nil {
 			return writeError(err)
 		}
 		for _, result := range results {
@@ -398,13 +436,27 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if demoErr != nil {
 			return writeError(demoErr)
 		}
-		if err := writeJSON(result); err != nil {
+		if err := emit(result, func(w io.Writer) { renderRun(w, result) }); err != nil {
 			return writeError(err)
 		}
 		if result["status"] == "completed" && number(object(result["evaluation"])["score_percent"]) == 100 {
 			return 0
 		}
 		return 1
+	case "tui":
+		if !tuiTerminal(stdout) {
+			fmt.Fprintln(stderr, "Error: aqp-bench tui needs an interactive terminal; use aqp-bench list or aqp-bench show instead")
+			return 2
+		}
+		store, storeErr := NewStore(parsed.artifacts)
+		if storeErr != nil {
+			return writeError(storeErr)
+		}
+		defer store.Close()
+		if tuiErr := runTUI(ctx, store, parsed.artifacts, os.Stdin, stdout, tuiLaunchOptions{APIKeyEnv: parsed.apiKeyEnv, AllowContainerOAuth: parsed.allowContainerOAuth}); tuiErr != nil {
+			return writeError(tuiErr)
+		}
+		return 0
 	case "list", "questions", "dashboard":
 		store, storeErr := NewStore(parsed.artifacts)
 		if storeErr != nil {
@@ -417,7 +469,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if listErr != nil {
 				return writeError(listErr)
 			}
-			if err := writeJSON(runs); err != nil {
+			if err := emit(runs, func(w io.Writer) { renderRunList(w, runs) }); err != nil {
 				return writeError(err)
 			}
 			return 0
@@ -426,7 +478,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if listErr != nil {
 				return writeError(listErr)
 			}
-			if err := writeJSON(questions); err != nil {
+			if err := emit(questions, func(w io.Writer) { renderQuestions(w, questions) }); err != nil {
 				return writeError(err)
 			}
 			return 0
@@ -459,28 +511,28 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return writeError(storeErr)
 		}
 		defer store.Close()
+		resolved, resolveErr := resolveRunID(store, parsed.runID)
+		if resolveErr != nil {
+			return writeError(resolveErr)
+		}
+		parsed.runID = resolved
 		switch parsed.command {
 		case "show":
 			result, getErr := store.Get(parsed.runID)
 			if getErr != nil {
 				return writeError(getErr)
 			}
-			if err := writeJSON(result); err != nil {
+			if err := emit(result, func(w io.Writer) { renderRun(w, result) }); err != nil {
 				return writeError(err)
 			}
 			return 0
 		case "stop":
-			result, getErr := store.Get(parsed.runID)
-			if getErr != nil {
-				return writeError(getErr)
-			}
-			if status := text(result["status"]); status != "preparing" && status != "running" {
-				return writeError(errors.New("Run is not currently executing an agent"))
-			}
-			if stopErr := store.Stop(parsed.runID); stopErr != nil {
+			if stopErr := stopRun(store, parsed.runID); stopErr != nil {
 				return writeError(stopErr)
 			}
-			if err := writeJSON(Record{"stop_requested": parsed.runID}); err != nil {
+			if err := emit(Record{"stop_requested": parsed.runID}, func(w io.Writer) {
+				renderNotice(w, "Stop requested for run "+parsed.runID+". Its workspace will still be evaluated.")
+			}); err != nil {
 				return writeError(err)
 			}
 			return 0
@@ -521,50 +573,74 @@ func cliPendingQuestions(store *Store, runID string) ([]Record, error) {
 	return result, nil
 }
 
-func cliAnswer(store *Store, args cliArgs, stdout, stderr io.Writer) int {
-	questions, err := store.Questions(args.runID)
+// answerRequest is the answer path shared by `aqp-bench answer` and the TUI:
+// it finds the pending request, requires a running run, validates the reply
+// with CoerceAnswer and stores it. The error text is exactly what the CLI
+// prints after "Error: ".
+func answerRequest(store *Store, runID, requestID, reply string) error {
+	questions, err := store.Questions(runID)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
-		return 2
+		return cliError(err)
 	}
 	var question Record
 	for _, candidate := range questions {
-		if candidate["id"] == args.requestID {
+		if candidate["id"] == requestID {
 			question = candidate
 			break
 		}
 	}
 	if question == nil {
-		fmt.Fprintln(stderr, "Error: Unknown or already answered request")
-		return 2
+		return errors.New("Unknown or already answered request")
 	}
-	run, err := store.Get(args.runID)
+	run, err := store.Get(runID)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
-		return 2
+		return cliError(err)
 	}
 	if run["status"] != "running" {
-		fmt.Fprintln(stderr, "Error: Run is no longer waiting for agent replies")
-		return 2
+		return errors.New("Run is no longer waiting for agent replies")
 	}
-	if _, err := CoerceAnswer(args.reply, object(question["metadata"])); err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
+	if _, err := CoerceAnswer(reply, object(question["metadata"])); err != nil {
+		return err
 	}
-	answered, err := store.Answer(args.runID, args.requestID, args.reply)
+	answered, err := store.Answer(runID, requestID, reply)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
+		return err
 	}
 	if !answered {
-		fmt.Fprintln(stderr, "Error: Request was already answered")
+		return errors.New("Request was already answered")
+	}
+	return nil
+}
+
+func cliAnswer(store *Store, args cliArgs, stdout, stderr io.Writer) int {
+	if err := answerRequest(store, args.runID, args.requestID, args.reply); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 2
 	}
-	if err := json.NewEncoder(stdout).Encode(Record{"answered": args.requestID}); err != nil {
+	var err error
+	if args.json {
+		err = json.NewEncoder(stdout).Encode(Record{"answered": args.requestID})
+	} else {
+		renderNotice(cliOutput(stdout, nil), "Answer recorded for request "+args.requestID+".")
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 2
 	}
 	return 0
+}
+
+// stopRun is the stop path shared by `aqp-bench stop` and the TUI: only a run
+// that is preparing or running can be stopped; the marker is idempotent.
+func stopRun(store *Store, runID string) error {
+	result, err := store.Get(runID)
+	if err != nil {
+		return err
+	}
+	if status := text(result["status"]); status != "preparing" && status != "running" {
+		return errors.New("Run is not currently executing an agent")
+	}
+	return store.Stop(runID)
 }
 
 func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io.Writer) int {
@@ -623,7 +699,7 @@ func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io
 		APIKey:              key,
 		AllowContainerOAuth: args.allowContainerOAuth,
 		OAuthInput:          os.Stdin,
-		Notify:              func(message string) { fmt.Fprintln(stderr, message) },
+		Notify:              cliNotify(stderr, args.json),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
@@ -639,7 +715,13 @@ func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io
 			return 2
 		}
 	}
-	if err := json.NewEncoder(stdout).Encode(Record{"runs": results, "aggregate": Aggregate(results)}); err != nil {
+	aggregate := Aggregate(results)
+	if args.json {
+		err = json.NewEncoder(stdout).Encode(Record{"runs": results, "aggregate": aggregate})
+	} else {
+		renderCampaign(cliOutput(stdout, nil), results, aggregate)
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 2
 	}
@@ -661,4 +743,150 @@ func cliError(err error) error {
 		}
 	}
 	return err
+}
+
+// cliNotify prints runner notices on stderr. A pending human request arrives
+// as a JSON line; without --json it is shown as readable text instead.
+func cliNotify(stderr io.Writer, raw bool) func(string) {
+	return func(message string) {
+		var question Record
+		if !raw && strings.HasPrefix(message, "{") && decodeJSON([]byte(message), &question) == nil && question["request_id"] != nil {
+			renderQuestions(cliOutput(stderr, nil), []Record{{"id": question["request_id"], "run_id": question["run_id"],
+				"question": question["question"], "metadata": question["metadata"]}})
+			return
+		}
+		fmt.Fprintln(stderr, message)
+	}
+}
+
+// resolveRunID accepts a full run ID or a unique prefix of one, such as the
+// eight characters shown in tables.
+func resolveRunID(store *Store, id string) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", errors.New("A run ID is required")
+	}
+	_, getErr := store.Get(id)
+	if getErr == nil {
+		return id, nil
+	}
+	runs, err := store.List()
+	if err != nil {
+		return "", err
+	}
+	matches := []string{}
+	for _, run := range runs {
+		if candidate := text(run["id"]); strings.HasPrefix(candidate, id) {
+			matches = append(matches, candidate)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		// Keep the store's own error for unknown IDs (an existing contract).
+		return "", getErr
+	default:
+		return "", fmt.Errorf("Run ID %s matches %d runs; use more characters", id, len(matches))
+	}
+}
+
+// tuiTerminal reports whether both stdin and the command's stdout are
+// interactive terminals; the TUI cannot run on pipes or files.
+func tuiTerminal(stdout io.Writer) bool {
+	file, ok := stdout.(*os.File)
+	return ok && term.IsTerminal(file.Fd()) && term.IsTerminal(os.Stdin.Fd())
+}
+
+// runTUI starts the terminal UI on an open store. Package tui cannot import
+// bench (bench starts it), so the shared readable renderer reaches it through
+// the exported TUIRenderRun and TUIRunTable adapters below.
+func runTUI(ctx context.Context, store *Store, artifacts string, in io.Reader, out io.Writer, launch tuiLaunchOptions) error {
+	cfg := tuiConfig(store, artifacts)
+	launcher := newTUILauncher(store, launch)
+	launcher.attach(&cfg)
+	defer launcher.Stop()
+	return tui.Run(ctx, cfg, in, out)
+}
+
+// tuiConfig wires the TUI to the store: runs, the incremental event reader of
+// the agent view, and the shared renderers.
+func tuiConfig(store *Store, artifacts string) tui.Config {
+	return tui.Config{
+		Source:      store,
+		Events:      store,
+		Artifacts:   artifacts,
+		RunTable:    TUIRunTable,
+		RenderRun:   TUIRenderRun,
+		AgentHeader: TUIAgentHeader,
+		Questions:   func() ([]Record, error) { return cliPendingQuestions(store, "") },
+		Answer:      func(runID, requestID, reply string) error { return answerRequest(store, runID, requestID, reply) },
+		Stop:        func(runID string) error { return stopRun(store, runID) },
+		NoColor:     os.Getenv("NO_COLOR") != "",
+	}
+}
+
+// tuiBuffer collects rendered text and reports the pane width to the renderer.
+type tuiBuffer struct {
+	bytes.Buffer
+	width int
+}
+
+func (b *tuiBuffer) Width() int { return b.width }
+
+// TUIRenderRun renders the readable run report (the text `aqp-bench show`
+// prints) fitted to width. With color, styles are kept for the TUI to
+// downsample to the terminal profile; without, the text is plain.
+func TUIRenderRun(run Record, width int, color bool) string {
+	buffer := &tuiBuffer{width: width}
+	profile := colorprofile.NoTTY
+	if color {
+		profile = colorprofile.TrueColor
+	}
+	renderRun(&colorprofile.Writer{Forward: buffer, Profile: profile}, run)
+	return buffer.String()
+}
+
+// TUIRunTable renders runs as the shared runs table fitted to width and
+// returns its lines: top border, header, separator, one line per run, bottom
+// border.
+func TUIRunTable(runs []Record, width int, color bool) []string {
+	rendered := runTable(runs, width)
+	if !color {
+		rendered = ansi.Strip(rendered)
+	}
+	return strings.Split(rendered, "\n")
+}
+
+// TUIAgentHeader renders the agent view header of a run as three lines fitted
+// to width: agent and model, task with trial and status, and agent time with
+// the token counts the run record holds so far. For a run still in progress
+// the time is elapsed since it started, measured at now.
+func TUIAgentHeader(run Record, now time.Time, width int, color bool) []string {
+	status := text(run["status"])
+	var elapsed any
+	label := "agent time"
+	if timing, ok := run["timing"].(Record); ok {
+		elapsed = timing["agent_seconds"]
+	}
+	if started := run["started_at"]; numeric(started) && (status == "preparing" || status == "running" || status == "evaluating") {
+		elapsed, label = float64(now.UnixNano())/1e9-number(started), "elapsed"
+	}
+	metrics, _ := run["metrics"].(Record)
+	trial := ""
+	if numeric(run["trial"]) {
+		trial = " · trial " + formatNumber(run["trial"])
+	}
+	lines := []string{
+		styleTitle.Render(cleanField(run["agent"])) + styleMuted.Render(" · "+cleanField(run["model"])),
+		cleanField(run["task"]) + styleMuted.Render(trial+" · ") + statusBadge(status),
+		styleMuted.Render(label+" ") + formatDurationField(elapsed) + styleMuted.Render(" · tokens in ") + formatCount(metrics["input_tokens"]) +
+			styleMuted.Render(" / out ") + formatCount(metrics["output_tokens"]),
+	}
+	for i, line := range lines {
+		if !color {
+			line = ansi.Strip(line)
+		}
+		lines[i] = ansi.Truncate(line, width, "…")
+	}
+	return lines
 }

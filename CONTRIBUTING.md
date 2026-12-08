@@ -44,7 +44,7 @@ The canonical rules are in the [AI-Assisted Contribution Policy](AI_POLICY.md). 
 
 ## Development Setup
 
-Requirements: Linux x86_64, Go 1.25 or later, and Python 3.11 or later (only for the retained offline verifiers/task fixtures). Docker is needed only for opt-in integration tests and image builds.
+Requirements: Linux x86_64, Go 1.26 or later, and Python 3.11 or later (only for the retained offline verifiers/task fixtures). Docker is needed only for opt-in integration tests and image builds.
 
 ```bash
 git clone https://github.com/AQP-Coding/AQP-AgentsBench.git

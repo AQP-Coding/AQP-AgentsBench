@@ -56,7 +56,7 @@ func NewDashboard(store *Store, port int) (*Dashboard, error) {
 func NewDashboardWithOptions(store *Store, port int, options DashboardOptions) (*Dashboard, error) {
 	root := options.BenchmarksRoot
 	if root == "" {
-		root = "./benchmarks"
+		root = defaultBenchmarksRoot
 	}
 	fetcher := options.ModelFetcher
 	if fetcher == nil {
