@@ -47,11 +47,27 @@ type Config struct {
 	Answer func(runID, requestID, reply string) error
 	// Stop requests a stop of a running run; a non-nil error is shown. Nil
 	// disables stopping.
-	Stop         func(runID string) error
-	Interval     time.Duration // store polling period and idle event polling; default 1s
-	LiveInterval time.Duration // event polling while the run is active; default 275ms
-	NoColor      bool          // NO_COLOR: no colors and no logo
-	Now          func() time.Time
+	Stop func(runID string) error
+	// LaunchCatalog lists the benchmarks and models the launch view offers and
+	// Launch validates and starts one campaign in the background, returning an
+	// error (shown in the view) when it cannot start. Nil on either disables
+	// launching and hides key l.
+	LaunchCatalog func() (LaunchCatalog, error)
+	Launch        func(benchmarkID, model string) error
+	// LaunchState snapshots the launched campaigns (log, running count, logins
+	// waiting for a code); polled while any is running or the launch view is open.
+	LaunchState func() LaunchState
+	// SubmitCode hands a container OAuth authorization code to the login that
+	// waits for it. The TUI never keeps the code after calling it.
+	SubmitCode func(code string) error
+	// StopLaunches cancels the launched campaigns and blocks until they have
+	// returned (bounded by the callee); quitting with campaigns running calls it.
+	StopLaunches   func()
+	LaunchInterval time.Duration // launch state polling period; default 300ms
+	Interval       time.Duration // store polling period and idle event polling; default 1s
+	LiveInterval   time.Duration // event polling while the run is active; default 275ms
+	NoColor        bool          // NO_COLOR: no colors and no logo
+	Now            func() time.Time
 }
 
 type focusPane int
@@ -61,6 +77,7 @@ const (
 	focusDetail
 	focusAgent
 	focusQuestions
+	focusLaunch
 )
 
 const (
@@ -124,6 +141,17 @@ type Model struct {
 	stop      *stopDialog
 	notice    string
 	noticeErr bool
+
+	lv             *launchView
+	ls             LaunchState
+	code           *codeDialog
+	quitDlg        *quitDialog
+	launchGen      int
+	launchPolling  bool
+	promptedLogins int
+	// launchKnown holds the run IDs seen when a launch succeeded; the first new
+	// run that reaches "running" opens its agent view. Nil: not following.
+	launchKnown map[string]bool
 }
 
 // New creates the model; the first read starts from Init.
@@ -178,8 +206,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.applyAnswer(msg)
 	case stopResultMsg:
 		return m, m.applyStop(msg)
+	case launchCatalogMsg:
+		m.applyLaunchCatalog(msg)
+	case launchResultMsg:
+		return m, m.applyLaunchResult(msg)
+	case launchStateMsg:
+		return m, m.applyLaunchState(msg)
+	case launchPollMsg:
+		return m, m.readLaunchState()
+	case codeResultMsg:
+		m.applyCodeResult(msg)
+	case launchesStopMsg:
+		m.quit = true
+		return m, tea.Quit
 	case tea.PasteMsg:
-		if m.modal != nil {
+		if m.code != nil {
+			m.code.input, m.code.err, m.code.typing = m.code.input+inlineText(msg.Content), "", true
+		} else if m.lv != nil && m.focus == focusLaunch && m.lv.step == stepModel && !m.lv.busy {
+			m.lv.input, m.lv.mcursor, m.lv.err = m.lv.input+inlineText(msg.Content), -1, ""
+			m.lv.typed = m.lv.input
+		} else if m.modal != nil {
 			if !m.modal.busy && len(m.modal.options) == 0 {
 				m.modal.input, m.modal.err = m.modal.input+inlineText(msg.Content), ""
 			}
@@ -211,6 +257,9 @@ func (m *Model) applyRead(msg readMsg) tea.Cmd {
 		m.runs = msg.runs
 		m.updated = msg.at
 		m.rebuild()
+		if cmd := m.followLaunchedRun(); cmd != nil {
+			return tea.Batch(cmd, m.pollAfterRead(msg))
+		}
 	}
 	if msg.qerr != nil {
 		if msg.err == nil {
@@ -220,6 +269,11 @@ func (m *Model) applyRead(msg readMsg) tea.Cmd {
 		m.questions = msg.questions
 		m.selectQuestion(m.qCursor())
 	}
+	return m.pollAfterRead(msg)
+}
+
+// pollAfterRead schedules the next store read unless a newer one is pending.
+func (m *Model) pollAfterRead(msg readMsg) tea.Cmd {
 	if msg.seq < m.seq {
 		return nil
 	}
@@ -323,6 +377,9 @@ func (m *Model) move(delta int) {
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
+	if m.quitDlg != nil {
+		return m.handleQuitKey(key)
+	}
 	if key == "ctrl+c" {
 		return m.quitCmd()
 	}
@@ -334,6 +391,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	m.notice = ""
 	// A dialog owns the keyboard: no global shortcut fires while it is open.
+	if m.code != nil {
+		return m.handleCodeKey(msg)
+	}
 	if m.modal != nil {
 		return m.handleModalKey(msg)
 	}
@@ -343,6 +403,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.filtering {
 		m.handleFilterKey(msg)
 		return nil
+	}
+	if m.focus == focusLaunch && !m.help {
+		return m.handleLaunchKey(msg)
 	}
 	switch key {
 	case "q":
@@ -380,6 +443,12 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.openStop(m.selectedRun())
 	case "a":
 		return m.openAgent()
+	case "l":
+		if m.launchEnabled() {
+			return m.openLaunch()
+		}
+	case "o":
+		m.reopenCode()
 	case "/":
 		m.focus, m.filtering = focusList, true
 	case "tab":
@@ -406,6 +475,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) quitCmd() tea.Cmd {
+	if m.ls.Running > 0 && m.cfg.StopLaunches != nil {
+		m.quitDlg = &quitDialog{running: m.ls.Running}
+		return nil
+	}
 	m.quit = true
 	return tea.Quit
 }

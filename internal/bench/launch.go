@@ -450,22 +450,7 @@ func checkLaunchText(value string, minLen, maxLen int, name string) error {
 // credential server-side.
 func (d *Dashboard) prepareLaunch(ctx context.Context, request launchRequest) (preparedLaunch, error) {
 	manager := d.manager
-	_, paths, manifestModels, err := scanCatalog(d.benchmarksRoot)
-	manifestPath, ok := paths[request.BenchmarkID]
-	if err != nil || !ok {
-		return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: "Unknown benchmark"}
-	}
-	if !d.allowCustomModel {
-		models, available := d.catalog.Models(ctx, manifestModels)
-		if !slices.Contains(models, request.Model) {
-			message := "Custom models are not allowed; choose a model from the catalog"
-			if !available {
-				message = "Custom models are not allowed and the model catalog is unavailable; only the campaign's own models can be used right now"
-			}
-			return preparedLaunch{}, &launchError{status: http.StatusBadRequest, message: message}
-		}
-	}
-	campaign, dir, err := writeLaunchManifest(manifestPath, manager.tempRoot, request.Model)
+	campaign, dir, err := resolveLaunchCampaign(ctx, d.benchmarksRoot, d.catalog, d.allowCustomModel, manager.tempRoot, request)
 	if err != nil {
 		return preparedLaunch{}, err
 	}
@@ -487,6 +472,29 @@ func (d *Dashboard) prepareLaunch(ctx context.Context, request launchRequest) (p
 		apiKey = key
 	}
 	return preparedLaunch{campaign: campaign, dir: dir, apiKey: apiKey, planned: len(ExpandRuns(campaign))}, nil
+}
+
+// resolveLaunchCampaign maps a catalog ID to a temporary campaign manifest with
+// only the model replaced, after enforcing the custom-model policy. The caller
+// owns the returned directory and must remove it. It is shared by the dashboard
+// and the TUI so both launch exactly the same campaign for the same request.
+func resolveLaunchCampaign(ctx context.Context, root string, catalog *modelCatalog, allowCustom bool, tempRoot string, request launchRequest) (Record, string, error) {
+	_, paths, manifestModels, err := scanCatalog(root)
+	manifestPath, ok := paths[request.BenchmarkID]
+	if err != nil || !ok {
+		return nil, "", &launchError{status: http.StatusBadRequest, message: "Unknown benchmark"}
+	}
+	if !allowCustom {
+		models, available := catalog.Models(ctx, manifestModels)
+		if !slices.Contains(models, request.Model) {
+			message := "Custom models are not allowed; choose a model from the catalog"
+			if !available {
+				message = "Custom models are not allowed and the model catalog is unavailable; only the campaign's own models can be used right now"
+			}
+			return nil, "", &launchError{status: http.StatusBadRequest, message: message}
+		}
+	}
+	return writeLaunchManifest(manifestPath, tempRoot, request.Model)
 }
 
 // writeLaunchManifest copies the selected manifest with only models replaced,

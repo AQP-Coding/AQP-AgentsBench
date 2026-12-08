@@ -70,7 +70,7 @@ func commandUsage(command string) string {
 	case "demo", "list":
 		return "aqp-bench " + command + " [-h] [--json]"
 	case "tui":
-		return "aqp-bench tui [-h]"
+		return "aqp-bench tui [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth]"
 	default:
 		return "aqp-bench " + command + " [-h]"
 	}
@@ -126,7 +126,7 @@ func commandHelp(command string) string {
 	case "dashboard":
 		return common + "Serve loopback-only live monitoring; read-only unless launch is opted in\n\noptions:\n" + options + "  --port PORT\n  --api-key-env API_KEY_ENV\n                        Environment variable containing the gateway key resolved server-side for launches\n  --enable-launch\n                        Opt in to POST /api/launch and bounded server-owned background runs\n"
 	case "tui":
-		return common + "Interactive terminal UI for retained runs: list, filter and read reports with live refresh. Needs an interactive terminal; use --artifacts before the command to choose the store.\n\noptions:\n" + options
+		return common + "Interactive terminal UI for retained runs: list, filter and read reports with live refresh, follow agents, answer questions, stop runs, and launch benchmark campaigns (key l). Needs an interactive terminal; use --artifacts before the command to choose the store.\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n                        Environment variable containing the provider key for launched campaigns (default OPENROUTER_API_KEY)\n  --allow-container-oauth\n                        Opt in to ephemeral per-run OAuth login inside Antigravity and Claude Code containers for launched campaigns (the login code is entered in the TUI)\n"
 	default:
 		return rootHelp()
 	}
@@ -235,13 +235,13 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 			case "dashboard":
 				allowed = []string{"--port", "--api-key-env", "--enable-launch"}
 			case "tui":
-				allowed = []string{}
+				allowed = []string{"--api-key-env", "--allow-container-oauth"}
 			default:
 				allowed = []string{"--json"}
 			}
 			token = canonicalCLIOption(token, allowed...)
 			remaining[i] = token
-			if (parsed.command == "run" || parsed.command == "rerun") && token == "--allow-container-oauth" {
+			if (parsed.command == "run" || parsed.command == "rerun" || parsed.command == "tui") && token == "--allow-container-oauth" {
 				parsed.allowContainerOAuth = true
 				continue
 			}
@@ -453,7 +453,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return writeError(storeErr)
 		}
 		defer store.Close()
-		if tuiErr := runTUI(ctx, store, parsed.artifacts, os.Stdin, stdout); tuiErr != nil {
+		if tuiErr := runTUI(ctx, store, parsed.artifacts, os.Stdin, stdout, tuiLaunchOptions{APIKeyEnv: parsed.apiKeyEnv, AllowContainerOAuth: parsed.allowContainerOAuth}); tuiErr != nil {
 			return writeError(tuiErr)
 		}
 		return 0
@@ -800,8 +800,12 @@ func tuiTerminal(stdout io.Writer) bool {
 // runTUI starts the terminal UI on an open store. Package tui cannot import
 // bench (bench starts it), so the shared readable renderer reaches it through
 // the exported TUIRenderRun and TUIRunTable adapters below.
-func runTUI(ctx context.Context, store *Store, artifacts string, in io.Reader, out io.Writer) error {
-	return tui.Run(ctx, tuiConfig(store, artifacts), in, out)
+func runTUI(ctx context.Context, store *Store, artifacts string, in io.Reader, out io.Writer, launch tuiLaunchOptions) error {
+	cfg := tuiConfig(store, artifacts)
+	launcher := newTUILauncher(store, launch)
+	launcher.attach(&cfg)
+	defer launcher.Stop()
+	return tui.Run(ctx, cfg, in, out)
 }
 
 // tuiConfig wires the TUI to the store: runs, the incremental event reader of
