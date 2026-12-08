@@ -419,6 +419,9 @@ type antigravityMultiTrialRuntime struct {
 }
 
 func (r *antigravityMultiTrialRuntime) Exec(ctx context.Context, id string, command []string, timeout time.Duration) (ExecResult, error) {
+	if len(command) > 0 && command[0] == "python3" {
+		return ExecResult{Stdout: "revoked\n"}, nil
+	}
 	if len(command) > 0 && command[0] == "rm" {
 		if r.onWipe != nil {
 			r.onWipe()
@@ -428,7 +431,11 @@ func (r *antigravityMultiTrialRuntime) Exec(ctx context.Context, id string, comm
 	return r.runnerTestRuntime.Exec(ctx, id, command, timeout)
 }
 
-func (r *antigravityMultiTrialRuntime) Spawn(_ context.Context, _ string, _ []string, _ bool) (Process, error) {
+func (r *antigravityMultiTrialRuntime) Spawn(_ context.Context, _ string, argv []string, _ bool) (Process, error) {
+	// Cleanup's ACP sign-out processes answer like a signed-out agy 1.5.20.
+	if len(argv) > 1 && argv[1] == "acp" && !strings.Contains(strings.Join(argv, " "), "--login") {
+		return fakeAgyACP(signedOutAgy(nil)), nil
+	}
 	outR, outW := io.Pipe()
 	errR, errW := io.Pipe()
 	stdin := &adapterTestWriter{}
@@ -494,6 +501,9 @@ func (r *antigravitySpyRuntime) Exec(ctx context.Context, id string, command []s
 	if r.onExec != nil {
 		r.onExec(command)
 	}
+	if len(command) > 0 && command[0] == "python3" {
+		return ExecResult{Stdout: "revoked\n"}, nil
+	}
 	switch strings.Join(command, " ") {
 	case "claude auth logout":
 		return ExecResult{ReturnCode: r.logoutCode}, nil
@@ -509,6 +519,10 @@ func (r *antigravitySpyRuntime) Exec(ctx context.Context, id string, command []s
 func (r *antigravitySpyRuntime) Spawn(_ context.Context, _ string, argv []string, _ bool) (Process, error) {
 	if r.onSpawn != nil {
 		_ = r.onSpawn(argv)
+	}
+	// Cleanup's ACP sign-out processes answer like a signed-out agy 1.5.20.
+	if len(argv) > 1 && argv[1] == "acp" && !strings.Contains(strings.Join(argv, " "), "--login") {
+		return fakeAgyACP(signedOutAgy(nil)), nil
 	}
 	reader, writer := io.Pipe()
 	stdin := &adapterTestWriter{}

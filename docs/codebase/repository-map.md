@@ -12,7 +12,7 @@
 | `benchmarks/<task>/` | Campaign manifests, fixtures, Python verifiers per benchmark | One directory per task with a README stating inputs and checks. `benchmarks/artifacts/` is local output, git-ignored. |
 | `images/<name>/` | Dockerfile and dependency manifests per agent image | One stack per image; no secrets in build args or layers. |
 | `docs/` | Contracts and reference docs | Update in the same PR as behavior. |
-| `odd/tasks/` | ODD feature records: specs, tasks, evidence | One file per feature; the log is append-only. |
+| `docs/specs/` | Historical specifications: the original release and the Go engine migration | Read-only history; new feature records (`odd/`) stay local and are not tracked. |
 
 ## `internal/bench/` files
 
