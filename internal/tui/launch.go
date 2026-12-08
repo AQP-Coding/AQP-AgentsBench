@@ -393,7 +393,7 @@ func (m *Model) handleCodeKey(msg tea.KeyPressMsg) tea.Cmd {
 				d.err = "No sign-in URL seen yet; check the launch log."
 				return nil
 			}
-			d.copied, d.err = true, ""
+			d.copied, d.typing, d.err = true, true, ""
 			return setClipboard(m.ls.LoginURL)
 		}
 		return nil
@@ -484,11 +484,12 @@ func (m *Model) codeLines() []string {
 			hint = "Enter type the code · Esc later"
 		}
 		content = append(content, "", "Copy the sign-in URL, open it in a browser and sign in.", styleAccent.Render(hint))
-		if d.copied {
-			content = append(content, styleOK.Render("✓ URL copied. Nothing pasted? Your terminal lacks OSC 52."))
-		}
 	} else {
-		content = append(content, "", "Paste the code from the browser, then press Enter.",
+		if d.copied {
+			content = append(content, "", styleOK.Render("✓ URL copied. Open it in a browser and sign in."),
+				styleMuted.Render("Nothing pasted? Your terminal lacks OSC 52."))
+		}
+		content = append(content, "", "Then paste the code from the browser here and press Enter.",
 			"Code "+styleAccent.Render(strings.Repeat("•", len([]rune(d.input)))+"▏"))
 	}
 	if d.err != "" {

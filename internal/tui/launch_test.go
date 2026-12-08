@@ -365,11 +365,10 @@ func TestOAuthCodeDialogCopiesTheWholeURLWithC(t *testing.T) {
 	if len(copied) != 1 || copied[0] != url {
 		t.Fatalf("copied = %q", copied)
 	}
-	if out := screen(m); !strings.Contains(out, "URL copied") {
-		t.Fatalf("copy must be confirmed:\n%s", out)
+	if out := screen(m); !strings.Contains(out, "URL copied") || !strings.Contains(out, "paste the code") {
+		t.Fatalf("copy must be confirmed and ask for the code:\n%s", out)
 	}
-	press(m, "enter")
-	typeText(m, "abc")
+	typeText(m, "abc") // straight into the code field, no Enter first
 	press(m, "enter")
 	if len(copied) != 1 || len(fx.codes) != 1 || fx.codes[0] != "abc" {
 		t.Fatalf("in the code field c is text: copied = %d, codes = %q", len(copied), fx.codes)
