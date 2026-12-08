@@ -210,6 +210,8 @@ func (m *Model) keyHints() string {
 		} else {
 			hints = []hint{{"y", "stop and quit"}, {"n Esc", "back"}}
 		}
+	case m.code != nil && !m.code.typing:
+		hints = []hint{{"c", "copy URL"}, {"Enter", "type code"}, {"Esc", "later"}}
 	case m.code != nil:
 		hints = []hint{{"type", "code"}, {"Enter", "send"}, {"Esc", "later"}}
 	case m.modal != nil || m.stop != nil:

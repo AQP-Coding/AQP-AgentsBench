@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -42,8 +43,12 @@ type tuiLaunchOptions struct {
 type launchedCampaign struct {
 	input   *io.PipeWriter
 	pending int
-	done    bool // the runner returned; later login notices are ignored
+	done    bool   // the runner returned; later login notices are ignored
+	url     string // the latest sign-in URL relayed by its login
 }
+
+// loginURLPattern finds a sign-in URL in a relayed login line.
+var loginURLPattern = regexp.MustCompile(`https://[^\s"'<>]+`)
 
 // tuiLauncher runs campaigns in-process for the TUI with a context it owns.
 // The dashboard's catalog scan, request validation, manifest preparation and
@@ -223,6 +228,9 @@ func (l *tuiLauncher) notify(label, key string, launched *launchedCampaign, mess
 	line := launchLogLine(message, key)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if url := loginURLPattern.FindString(cleanText(message)); url != "" && !launched.done && !strings.HasPrefix(message, containerOAuthPrompt) {
+		launched.url = url
+	}
 	if strings.HasPrefix(message, containerOAuthPrompt) && !launched.done {
 		launched.pending++
 		l.login++
@@ -276,7 +284,15 @@ func (l *tuiLauncher) appendLogLocked(line string) {
 func (l *tuiLauncher) State() tui.LaunchState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return tui.LaunchState{Log: append([]string(nil), l.log...), Running: l.running, LoginPending: l.login}
+	state := tui.LaunchState{Log: append([]string(nil), l.log...), Running: l.running, LoginPending: l.login}
+	// The URL of the login SubmitCode would answer: the oldest one waiting.
+	for _, campaign := range l.campaigns {
+		if campaign.pending > 0 {
+			state.LoginURL = campaign.url
+			break
+		}
+	}
+	return state
 }
 
 // SubmitCode sends one authorization code, followed by a newline, to the

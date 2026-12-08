@@ -35,6 +35,8 @@ type LaunchState struct {
 	Running int
 	// LoginPending counts container OAuth logins waiting for an authorization code.
 	LoginPending int
+	// LoginURL is the whole sign-in URL of the login waiting longest, if seen.
+	LoginURL string
 }
 
 const defaultLaunchInterval = 300 * time.Millisecond
@@ -66,10 +68,17 @@ type launchView struct {
 
 // codeDialog collects a container OAuth authorization code. The code lives
 // only in input until it is submitted, then it is cleared.
+// It opens on the URL step, where c copies the sign-in URL; Enter or a paste
+// moves to the code field, where every key is text.
 type codeDialog struct {
-	input string
-	err   string
+	input  string
+	err    string
+	typing bool // on the code field
+	copied bool
 }
+
+// setClipboard copies text with OSC 52; tests replace it.
+var setClipboard = tea.SetClipboard
 
 // quitDialog asks before quitting while launched campaigns are running.
 type quitDialog struct {
@@ -373,6 +382,22 @@ func (m *Model) reopenCode() {
 // dialog shows one dot per character.
 func (m *Model) handleCodeKey(msg tea.KeyPressMsg) tea.Cmd {
 	d, key := m.code, msg.String()
+	if !d.typing {
+		switch key {
+		case "esc":
+			m.code = nil
+		case "enter":
+			d.typing, d.err = true, ""
+		case "c":
+			if m.ls.LoginURL == "" {
+				d.err = "No sign-in URL seen yet; check the launch log."
+				return nil
+			}
+			d.copied, d.err = true, ""
+			return setClipboard(m.ls.LoginURL)
+		}
+		return nil
+	}
 	switch key {
 	case "esc":
 		m.code = nil
@@ -453,8 +478,19 @@ func (m *Model) codeLines() []string {
 	for _, line := range tail {
 		content = append(content, styleMuted.Render(sanitizeLine(line)))
 	}
-	content = append(content, "", "Open the URL in a browser, sign in, then paste the code here.",
-		"Code "+styleAccent.Render(strings.Repeat("•", len([]rune(d.input)))+"▏"))
+	if !d.typing {
+		hint := "c copy URL · Enter type the code · Esc later"
+		if m.ls.LoginURL == "" {
+			hint = "Enter type the code · Esc later"
+		}
+		content = append(content, "", "Copy the sign-in URL, open it in a browser and sign in.", styleAccent.Render(hint))
+		if d.copied {
+			content = append(content, styleOK.Render("✓ URL copied. Nothing pasted? Your terminal lacks OSC 52."))
+		}
+	} else {
+		content = append(content, "", "Paste the code from the browser, then press Enter.",
+			"Code "+styleAccent.Render(strings.Repeat("•", len([]rune(d.input)))+"▏"))
+	}
 	if d.err != "" {
 		content = append(content, styleDanger.Render(d.err))
 	}

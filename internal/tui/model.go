@@ -218,7 +218,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case tea.PasteMsg:
 		if m.code != nil {
-			m.code.input, m.code.err = m.code.input+inlineText(msg.Content), ""
+			m.code.input, m.code.err, m.code.typing = m.code.input+inlineText(msg.Content), "", true
 		} else if m.lv != nil && m.focus == focusLaunch && m.lv.step == stepModel && !m.lv.busy {
 			m.lv.input, m.lv.mcursor, m.lv.err = m.lv.input+inlineText(msg.Content), -1, ""
 			m.lv.typed = m.lv.input

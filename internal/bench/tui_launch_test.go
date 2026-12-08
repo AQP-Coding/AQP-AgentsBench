@@ -290,3 +290,20 @@ func TestTUILauncherIgnoresLoginNoticeAfterTheCampaignEnded(t *testing.T) {
 		t.Fatalf("LoginPending = %d", got)
 	}
 }
+
+func TestTUILauncherReportsTheWholeLoginURL(t *testing.T) {
+	l := newLauncherForTest(t, t.TempDir(), nil, nil)
+	launched := &launchedCampaign{}
+	l.mu.Lock()
+	l.campaigns = append(l.campaigns, launched)
+	l.mu.Unlock()
+	url := "https://claude.ai/oauth/authorize?state=" + strings.Repeat("y", 700)
+	l.notify("alpha", "", launched, containerOAuthPrompt+" scope=https://www.googleapis.com/auth/cloud-platform inside")
+	if got := l.State().LoginURL; got != "" {
+		t.Fatalf("a URL inside the warning is not the sign-in URL: %q", got)
+	}
+	l.notify("alpha", "", launched, "Browser didn't open? Use the url below to sign in: "+url)
+	if got := l.State().LoginURL; got != url {
+		t.Fatalf("LoginURL = %q", got)
+	}
+}

@@ -204,6 +204,7 @@ func TestOAuthCodeDialogSubmitsExactlyCodeAndNeverShowsIt(t *testing.T) {
 	if !strings.Contains(out, "code") || !strings.Contains(out, "https://claude.ai/oauth") {
 		t.Fatalf("code dialog must open with the login lines:\n%s", out)
 	}
+	press(m, "enter") // from the URL step to the code field
 	typeText(m, "s3cret-code")
 	if out := screen(m); strings.Contains(out, "s3cret-code") {
 		t.Fatalf("the code must be masked while typing:\n%s", out)
@@ -347,5 +348,40 @@ func TestLaunchErrorAndCostNoteWrapAtNarrowWidth(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("error must wrap, not truncate; missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestOAuthCodeDialogCopiesTheWholeURLWithC(t *testing.T) {
+	m, fx := launchModel(t)
+	var copied []string
+	setClipboard = func(text string) tea.Cmd { copied = append(copied, text); return nil }
+	t.Cleanup(func() { setClipboard = tea.SetClipboard })
+	url := "https://claude.ai/oauth/authorize?code=true&client_id=abc&state=" + strings.Repeat("x", 300)
+	m.Update(launchStateMsg{state: LaunchState{Log: []string{"Open the link"}, Running: 1, LoginPending: 1, LoginURL: url}})
+	if out := screen(m); !strings.Contains(out, "c copy URL") {
+		t.Fatalf("dialog must offer c to copy the URL:\n%s", out)
+	}
+	press(m, "c")
+	if len(copied) != 1 || copied[0] != url {
+		t.Fatalf("copied = %q", copied)
+	}
+	if out := screen(m); !strings.Contains(out, "URL copied") {
+		t.Fatalf("copy must be confirmed:\n%s", out)
+	}
+	press(m, "enter")
+	typeText(m, "abc")
+	press(m, "enter")
+	if len(copied) != 1 || len(fx.codes) != 1 || fx.codes[0] != "abc" {
+		t.Fatalf("in the code field c is text: copied = %d, codes = %q", len(copied), fx.codes)
+	}
+}
+
+func TestOAuthCodeDialogPasteOnTheURLStepFillsTheCode(t *testing.T) {
+	m, fx := launchModel(t)
+	m.Update(launchStateMsg{state: LaunchState{Running: 1, LoginPending: 1, LoginURL: "https://example.com/a"}})
+	m.Update(tea.PasteMsg{Content: "pasted-code"})
+	press(m, "enter")
+	if len(fx.codes) != 1 || fx.codes[0] != "pasted-code" {
+		t.Fatalf("codes = %q", fx.codes)
 	}
 }
