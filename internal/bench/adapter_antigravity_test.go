@@ -487,3 +487,60 @@ func TestAntigravityAdapterSelectsSuffixedAgyModelsIDAndListsAvailableOnError(t 
 		}
 	})
 }
+
+func TestAntigravityAdapterRecordsActivityFromSessionUpdates(t *testing.T) {
+	process := agyProcess(t, "", 0, func(request Record, out *io.PipeWriter) error {
+		if request["method"] == "session/prompt" {
+			agyWrite(out,
+				agyUpdate(Record{"sessionUpdate": "agent_thought_chunk", "content": Record{"type": "text", "text": "Read the CSV."}}),
+				agyUpdate(Record{"sessionUpdate": "tool_call", "toolCallId": "call_1", "name": "view_file", "title": "Read data/numbers.csv",
+					"kind": "read", "status": "pending", "rawInput": Record{"path": "data/numbers.csv"}}),
+				agyUpdate(Record{"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "in_progress"}),
+				agyUpdate(Record{"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed", "rawOutput": "1\n2\n3"}),
+				agyUpdate(Record{"sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "Run python", "kind": "execute", "status": "pending",
+					"rawInput": Record{"command": "python sum.py"}}),
+				agyUpdate(Record{"sessionUpdate": "tool_call_update", "toolCallId": "call_2", "status": "failed",
+					"content": []any{Record{"type": "content", "content": Record{"type": "text", "text": "No such file"}}}}),
+				agyUpdate(Record{"sessionUpdate": "agent_message_chunk", "content": Record{"type": "text", "text": "The sum "}}),
+				agyUpdate(Record{"sessionUpdate": "agent_message_chunk", "content": Record{"type": "text", "text": "is 6."}}),
+				agyEndTurn(request))
+			return nil
+		}
+		return nil
+	})
+	_, events, err := runAgy(t, process, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	byKind := map[string][]Record{}
+	for _, event := range events {
+		kind := text(event["type"])
+		if kind == "agent_start" || kind == "agent_end" || kind == "agent_usage" {
+			continue
+		}
+		kinds = append(kinds, kind)
+		byKind[kind] = append(byKind[kind], event)
+	}
+	if got := strings.Join(kinds, ","); got != "thinking,tool_call,tool_result,tool_call,tool_result,message,message" {
+		t.Fatalf("events=%s", got)
+	}
+	if thought := byKind["thinking"][0]; thought["text"] != "Read the CSV." || thought["partial"] != true {
+		t.Fatalf("thought chunk: %v", thought)
+	}
+	if call := byKind["tool_call"][0]; call["tool_id"] != "call_1" || call["name"] != "view_file" || call["input"] != `{"path":"data/numbers.csv"}` {
+		t.Fatalf("tool call: %v", call)
+	}
+	if call := byKind["tool_call"][1]; call["name"] != "Run python" {
+		t.Fatalf("a tool call without a name uses its title: %v", call)
+	}
+	if result := byKind["tool_result"][0]; result["tool_id"] != "call_1" || result["status"] != "ok" || result["output"] != "1\n2\n3" {
+		t.Fatalf("tool result: %v", result)
+	}
+	if result := byKind["tool_result"][1]; result["status"] != "error" || result["output"] != "No such file" {
+		t.Fatalf("failed tool result: %v", result)
+	}
+	if chunk := byKind["message"][0]; chunk["text"] != "The sum " || chunk["partial"] != true || chunk["agent_id"] != "main" {
+		t.Fatalf("message chunk: %v", chunk)
+	}
+}
