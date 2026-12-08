@@ -1,6 +1,6 @@
 # Engine contracts
 
-These internal boundaries allow the core, agent integration, and gateway to be implemented independently. Go 1.25+, the supported Moby Docker SDK and pure-Go SQLite driver, with native Go engine tests. Existing Python benchmark verifiers and task fixtures remain Python. All artifact strings are English. Never push or create PRs.
+These internal boundaries allow the core, agent integration, and gateway to be implemented independently. Go 1.26+, the supported Moby Docker SDK and pure-Go SQLite driver, with native Go engine tests. Existing Python benchmark verifiers and task fixtures remain Python. All artifact strings are English. Never push or create PRs.
 
 ## Core (parent-owned)
 

@@ -27,6 +27,8 @@ type cliArgs struct {
 	port                                                  int
 	allowContainerOAuth                                   bool
 	enableLaunch                                          bool
+	// json prints the stored JSON record instead of human-readable text.
+	json bool
 }
 
 type cliParseError struct {
@@ -43,21 +45,23 @@ func rootUsage() string {
 func commandUsage(command string) string {
 	switch command {
 	case "validate":
-		return "aqp-bench validate [-h] manifest"
+		return "aqp-bench validate [-h] [--json] manifest"
 	case "run":
-		return "aqp-bench run [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] manifest"
+		return "aqp-bench run [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] [--json] manifest"
 	case "show":
-		return "aqp-bench show [-h] run_id"
+		return "aqp-bench show [-h] [--json] run_id"
 	case "stop":
-		return "aqp-bench stop [-h] run_id"
+		return "aqp-bench stop [-h] [--json] run_id"
 	case "questions":
-		return "aqp-bench questions [-h] [--run-id RUN_ID]"
+		return "aqp-bench questions [-h] [--run-id RUN_ID] [--json]"
 	case "answer":
-		return "aqp-bench answer [-h] run_id request_id reply"
+		return "aqp-bench answer [-h] [--json] run_id request_id reply"
 	case "rerun":
-		return "aqp-bench rerun [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] run_id"
+		return "aqp-bench rerun [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] [--json] run_id"
 	case "dashboard":
 		return "aqp-bench dashboard [-h] [--port PORT] [--api-key-env API_KEY_ENV] [--enable-launch]"
+	case "demo", "list":
+		return "aqp-bench " + command + " [-h] [--json]"
 	default:
 		return "aqp-bench " + command + " [-h]"
 	}
@@ -87,6 +91,9 @@ func commandHelp(command string) string {
 	usage := commandUsage(command)
 	common := "usage: " + usage + "\n\n"
 	options := "  -h, --help            show this help message and exit\n"
+	if command != "dashboard" {
+		options += "  --json                Print the stored JSON instead of human-readable text\n"
+	}
 	switch command {
 	case "validate":
 		return common + "Validate a campaign without model calls or Docker\n\npositional arguments:\n  manifest\n\noptions:\n" + options
@@ -210,11 +217,13 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 			var allowed []string
 			switch parsed.command {
 			case "run", "rerun":
-				allowed = []string{"--api-key-env", "--allow-container-oauth"}
+				allowed = []string{"--api-key-env", "--allow-container-oauth", "--json"}
 			case "questions":
-				allowed = []string{"--run-id"}
+				allowed = []string{"--run-id", "--json"}
 			case "dashboard":
 				allowed = []string{"--port", "--api-key-env", "--enable-launch"}
+			default:
+				allowed = []string{"--json"}
 			}
 			token = canonicalCLIOption(token, allowed...)
 			remaining[i] = token
@@ -226,9 +235,13 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 				parsed.enableLaunch = true
 				continue
 			}
+			if parsed.command != "dashboard" && token == "--json" {
+				parsed.json = true
+				continue
+			}
 			option := ""
 			for _, name := range allowed {
-				if name != "--allow-container-oauth" && name != "--enable-launch" && (token == name || strings.HasPrefix(token, name+"=")) {
+				if name != "--allow-container-oauth" && name != "--enable-launch" && name != "--json" && (token == name || strings.HasPrefix(token, name+"=")) {
 					option = name
 					break
 				}
@@ -320,6 +333,15 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 130
 	}
 	writeJSON := func(value any) error { return json.NewEncoder(stdout).Encode(value) }
+	// emit prints JSON with --json and human-readable text otherwise; text gets
+	// colors only on a color-capable terminal.
+	emit := func(value any, render func(io.Writer)) error {
+		if parsed.json {
+			return writeJSON(value)
+		}
+		render(cliOutput(stdout, nil))
+		return nil
+	}
 	writeError := func(err error) int {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return 130
@@ -345,7 +367,8 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		if err := writeJSON(Record{"valid": true, "runs": len(ExpandRuns(campaign)), "warnings": warnings}); err != nil {
+		planned := len(ExpandRuns(campaign))
+		if err := emit(Record{"valid": true, "runs": planned, "warnings": warnings}, func(w io.Writer) { renderValidation(w, planned, warnings) }); err != nil {
 			return writeError(err)
 		}
 		return 0
@@ -374,12 +397,13 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			APIKey:              key,
 			AllowContainerOAuth: parsed.allowContainerOAuth,
 			OAuthInput:          os.Stdin,
-			Notify:              func(message string) { fmt.Fprintln(stderr, message) },
+			Notify:              cliNotify(stderr, parsed.json),
 		})
 		if runErr != nil {
 			return writeError(runErr)
 		}
-		if err := writeJSON(Record{"runs": results, "aggregate": Aggregate(results)}); err != nil {
+		aggregate := Aggregate(results)
+		if err := emit(Record{"runs": results, "aggregate": aggregate}, func(w io.Writer) { renderCampaign(w, results, aggregate) }); err != nil {
 			return writeError(err)
 		}
 		for _, result := range results {
@@ -398,7 +422,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if demoErr != nil {
 			return writeError(demoErr)
 		}
-		if err := writeJSON(result); err != nil {
+		if err := emit(result, func(w io.Writer) { renderRun(w, result) }); err != nil {
 			return writeError(err)
 		}
 		if result["status"] == "completed" && number(object(result["evaluation"])["score_percent"]) == 100 {
@@ -417,7 +441,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if listErr != nil {
 				return writeError(listErr)
 			}
-			if err := writeJSON(runs); err != nil {
+			if err := emit(runs, func(w io.Writer) { renderRunList(w, runs) }); err != nil {
 				return writeError(err)
 			}
 			return 0
@@ -426,7 +450,7 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if listErr != nil {
 				return writeError(listErr)
 			}
-			if err := writeJSON(questions); err != nil {
+			if err := emit(questions, func(w io.Writer) { renderQuestions(w, questions) }); err != nil {
 				return writeError(err)
 			}
 			return 0
@@ -459,13 +483,18 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return writeError(storeErr)
 		}
 		defer store.Close()
+		resolved, resolveErr := resolveRunID(store, parsed.runID)
+		if resolveErr != nil {
+			return writeError(resolveErr)
+		}
+		parsed.runID = resolved
 		switch parsed.command {
 		case "show":
 			result, getErr := store.Get(parsed.runID)
 			if getErr != nil {
 				return writeError(getErr)
 			}
-			if err := writeJSON(result); err != nil {
+			if err := emit(result, func(w io.Writer) { renderRun(w, result) }); err != nil {
 				return writeError(err)
 			}
 			return 0
@@ -480,7 +509,9 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if stopErr := store.Stop(parsed.runID); stopErr != nil {
 				return writeError(stopErr)
 			}
-			if err := writeJSON(Record{"stop_requested": parsed.runID}); err != nil {
+			if err := emit(Record{"stop_requested": parsed.runID}, func(w io.Writer) {
+				renderNotice(w, "Stop requested for run "+parsed.runID+". Its workspace will still be evaluated.")
+			}); err != nil {
 				return writeError(err)
 			}
 			return 0
@@ -560,7 +591,13 @@ func cliAnswer(store *Store, args cliArgs, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Error: Request was already answered")
 		return 2
 	}
-	if err := json.NewEncoder(stdout).Encode(Record{"answered": args.requestID}); err != nil {
+	err = nil
+	if args.json {
+		err = json.NewEncoder(stdout).Encode(Record{"answered": args.requestID})
+	} else {
+		renderNotice(cliOutput(stdout, nil), "Answer recorded for request "+args.requestID+".")
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 2
 	}
@@ -623,7 +660,7 @@ func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io
 		APIKey:              key,
 		AllowContainerOAuth: args.allowContainerOAuth,
 		OAuthInput:          os.Stdin,
-		Notify:              func(message string) { fmt.Fprintln(stderr, message) },
+		Notify:              cliNotify(stderr, args.json),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", cliError(err))
@@ -639,7 +676,13 @@ func cliRerun(ctx context.Context, store *Store, args cliArgs, stdout, stderr io
 			return 2
 		}
 	}
-	if err := json.NewEncoder(stdout).Encode(Record{"runs": results, "aggregate": Aggregate(results)}); err != nil {
+	aggregate := Aggregate(results)
+	if args.json {
+		err = json.NewEncoder(stdout).Encode(Record{"runs": results, "aggregate": aggregate})
+	} else {
+		renderCampaign(cliOutput(stdout, nil), results, aggregate)
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 2
 	}
@@ -661,4 +704,49 @@ func cliError(err error) error {
 		}
 	}
 	return err
+}
+
+// cliNotify prints runner notices on stderr. A pending human request arrives
+// as a JSON line; without --json it is shown as readable text instead.
+func cliNotify(stderr io.Writer, raw bool) func(string) {
+	return func(message string) {
+		var question Record
+		if !raw && strings.HasPrefix(message, "{") && decodeJSON([]byte(message), &question) == nil && question["request_id"] != nil {
+			renderQuestions(cliOutput(stderr, nil), []Record{{"id": question["request_id"], "run_id": question["run_id"],
+				"question": question["question"], "metadata": question["metadata"]}})
+			return
+		}
+		fmt.Fprintln(stderr, message)
+	}
+}
+
+// resolveRunID accepts a full run ID or a unique prefix of one, such as the
+// eight characters shown in tables.
+func resolveRunID(store *Store, id string) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", errors.New("A run ID is required")
+	}
+	_, getErr := store.Get(id)
+	if getErr == nil {
+		return id, nil
+	}
+	runs, err := store.List()
+	if err != nil {
+		return "", err
+	}
+	matches := []string{}
+	for _, run := range runs {
+		if candidate := text(run["id"]); strings.HasPrefix(candidate, id) {
+			matches = append(matches, candidate)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		// Keep the store's own error for unknown IDs (an existing contract).
+		return "", getErr
+	default:
+		return "", fmt.Errorf("Run ID %s matches %d runs; use more characters", id, len(matches))
+	}
 }

@@ -50,7 +50,7 @@ func TestCLIValidateAndMissingKeyDoNotCreateStorage(t *testing.T) {
 	if _, err := os.Stat(artifacts); !os.IsNotExist(err) {
 		t.Fatalf("invalid validation created artifact storage: stat err=%v", err)
 	}
-	code, stdout, stderr := invokeCLI(t, context.Background(), "--artifacts", artifacts, "validate", manifest)
+	code, stdout, stderr := invokeCLI(t, context.Background(), "--artifacts", artifacts, "validate", manifest, "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("validate returned code=%d stderr=%q", code, stderr)
 	}
@@ -76,7 +76,7 @@ func TestCLIDemoAndShowUsePublicCommandSurface(t *testing.T) {
 		t.Skip("trusted offline checker requires host python3")
 	}
 	artifacts := filepath.Join(t.TempDir(), "artifacts")
-	code, stdout, stderr := invokeCLI(t, context.Background(), "--artifacts", artifacts, "demo")
+	code, stdout, stderr := invokeCLI(t, context.Background(), "--artifacts", artifacts, "demo", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("demo returned code=%d stderr=%q", code, stderr)
 	}
@@ -84,7 +84,7 @@ func TestCLIDemoAndShowUsePublicCommandSurface(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result["simulation"] != true || number(object(result["evaluation"])["earned_score"]) != 5 || number(object(result["evaluation"])["passed_percent"]) != 100 || number(object(result["metrics"])["request_count"]) != 1 {
 		t.Fatalf("unexpected public demo result %q (%v)", stdout, err)
 	}
-	code, stdout, stderr = invokeCLI(t, context.Background(), "--artifacts", artifacts, "show", text(result["id"]))
+	code, stdout, stderr = invokeCLI(t, context.Background(), "--artifacts", artifacts, "show", text(result["id"]), "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("show returned code=%d stderr=%q", code, stderr)
 	}
@@ -107,7 +107,7 @@ func TestCLIControlsPreserveQuestionsAndOnlyStopExecutingRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, stdout, stderr := invokeCLI(t, context.Background(), "--artifacts", artifacts, "questions", "--run-id", "running")
+	code, stdout, stderr := invokeCLI(t, context.Background(), "--artifacts", artifacts, "questions", "--run-id", "running", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("questions returned code=%d stderr=%q", code, stderr)
 	}
@@ -122,14 +122,14 @@ func TestCLIControlsPreserveQuestionsAndOnlyStopExecutingRuns(t *testing.T) {
 	if reply, exists, err := store.Response("running", requestID); err != nil || !exists || reply != nil {
 		t.Fatalf("invalid answer changed pending question: reply=%#v exists=%v err=%v", reply, exists, err)
 	}
-	code, stdout, stderr = invokeCLI(t, context.Background(), "--artifacts", artifacts, "answer", "running", requestID, "yes")
+	code, stdout, stderr = invokeCLI(t, context.Background(), "--artifacts", artifacts, "answer", "running", requestID, "yes", "--json")
 	if code != 0 || stderr != "" || !strings.Contains(stdout, requestID) {
 		t.Fatalf("valid answer returned code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	if reply, _, err := store.Response("running", requestID); err != nil || reply != "yes" {
 		t.Fatalf("answer was not persisted: reply=%#v err=%v", reply, err)
 	}
-	code, stdout, stderr = invokeCLI(t, context.Background(), "--artifacts", artifacts, "stop", "running")
+	code, stdout, stderr = invokeCLI(t, context.Background(), "--artifacts", artifacts, "stop", "running", "--json")
 	if code != 0 || stderr != "" || !strings.Contains(stdout, "stop_requested") {
 		t.Fatalf("stop returned code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}

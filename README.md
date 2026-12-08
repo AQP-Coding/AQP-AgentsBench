@@ -6,7 +6,7 @@ Local, outcome-based coding-agent benchmarks for **Linux x86_64**. Run task matr
 
 ## Quick start: no model key, Docker, or paid calls
 
-Requires Go 1.25 or later. The retained offline Python verifier also requires host Python 3.11 or later. From the repository root:
+Requires Go 1.26 or later. The retained offline Python verifier also requires host Python 3.11 or later. From the repository root:
 
 ```bash
 go run ./cmd/aqp-bench --artifacts /tmp/aqp-demo demo
@@ -56,7 +56,9 @@ For an installed CLI, use `go install ./cmd/aqp-bench`, add your Go binary direc
 
 Keep the campaign terminal running. In another terminal using the same `--artifacts` directory:
 
-`RUN_ID` and `REQUEST_ID` below are placeholders, not literal identifiers. A run ID comes from `list[].id` or `questions[].run_id`; a request ID comes from `questions[].id`. Set `ARTIFACTS` to the exact directory selected for the run.
+`RUN_ID` and `REQUEST_ID` below are placeholders, not literal identifiers. `list` and `questions` print the run ID (the full ID appears in `show`, and the first eight characters in tables) and each request ID next to a ready-to-run `answer` command. Set `ARTIFACTS` to the exact directory selected for the run.
+
+Commands print human-readable text: local `DD/MM/YYYY hh:mm:ss` timestamps, readable durations and token counts, status words, and the score first, with color only on a color-capable terminal (never with `NO_COLOR` or when piped). Add `--json` to `validate`, `run`, `demo`, `list`, `show`, `stop`, `questions`, `answer`, or `rerun` to print the stored JSON record instead, for scripts (for example `list --json` gives `[].id`, `questions --json` gives `[].run_id` and `[].id`). The SQLite store remains the only stored form of results; text is rendered from it each time.
 
 ```bash
 ARTIFACTS=.aqp-bench
