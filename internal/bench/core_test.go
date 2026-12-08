@@ -261,3 +261,55 @@ func TestGeneratedIdentifiersKeepUUID4Layout(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadCampaignWithBaseDirResolvesRelativeInputs(t *testing.T) {
+	base, manifestDir := t.TempDir(), t.TempDir()
+	for name, content := range map[string]string{"input.csv": "a", "grader.py": "g", "harness.txt": "h"} {
+		if err := os.WriteFile(filepath.Join(base, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(base, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := map[string]any{"version": 1, "models": []any{"vendor/a"},
+		"agents":    []any{map[string]any{"id": "pi", "kind": "pi"}},
+		"harnesses": []any{map[string]any{"id": "h", "mode": "explicit", "files": []any{map[string]any{"source": "harness.txt", "target": "harness.txt"}}}},
+		"tasks": []any{map[string]any{"id": "t", "prompt": "p", "image": "img",
+			"repository":  map[string]any{"source": "repo", "revision": "main"},
+			"attachments": []any{map[string]any{"source": "input.csv", "target": "data/input.csv"}},
+			"evaluation": map[string]any{
+				"files": []any{map[string]any{"source": "grader.py", "target": "grader.py"}},
+				"tests": []any{map[string]any{"id": "x", "score": 1, "command": []any{"true"}}}}}}}
+	path := filepath.Join(manifestDir, "campaign.json")
+	if err := os.WriteFile(path, mustJSON(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Relative sources do not exist beside the manifest, only under baseDir.
+	if _, err := LoadCampaign(path); err == nil {
+		t.Fatal("LoadCampaign must not find sources outside the manifest directory")
+	}
+	campaign, err := LoadCampaignWithBaseDir(path, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := records(campaign["tasks"])[0]
+	harness := records(campaign["harnesses"])[0]
+	eval := object(task["evaluation"])
+	for name, got := range map[string]string{
+		"attachments":      text(object(array(task["attachments"])[0])["source"]),
+		"evaluation.files": text(object(array(eval["files"])[0])["source"]),
+		"repository":       text(object(task["repository"])["source"]),
+		"harness.files":    text(object(array(harness["files"])[0])["source"]),
+	} {
+		want := map[string]string{
+			"attachments":      filepath.Join(base, "input.csv"),
+			"evaluation.files": filepath.Join(base, "grader.py"),
+			"repository":       filepath.Join(base, "repo"),
+			"harness.files":    filepath.Join(base, "harness.txt"),
+		}[name]
+		if got != want {
+			t.Errorf("%s source = %q, want %q", name, got, want)
+		}
+	}
+}

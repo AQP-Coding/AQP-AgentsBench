@@ -27,6 +27,7 @@
 | Checks and orchestration | `evaluation.go`, `runner.go`, `answers.go` |
 | User surfaces | `cli.go`, `dashboard.go` (+ `dashboard.html`, `dashboard.js`) |
 | Dashboard catalog | `catalog.go` — read-only benchmark discovery plus a coalesced, bounded model-catalog cache; IDs stay exact, labels are human-only, and no server paths or upstream errors leak |
+| Dashboard launch | `launch.go` — opt-in `POST /api/launch` and `GET /api/jobs/{id}`: server-owned background jobs with idempotency keys, an active-job cap, bounded retention of finished jobs, credential redaction, and no host paths in served errors |
 | Offline simulation | `demo.go` |
 | Shared types and package docs | `types.go` |
 

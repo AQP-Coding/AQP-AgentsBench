@@ -31,18 +31,46 @@ type CatalogBenchmark struct {
 	Label string `json:"label"`
 }
 
-// DashboardOptions configures discovery; empty values select ./benchmarks and a bounded OpenRouter client.
+// DashboardOptions configures discovery and the opt-in launch surface. Empty
+// values select ./benchmarks, a bounded OpenRouter client, and a read-only
+// dashboard with launch disabled.
 type DashboardOptions struct {
 	BenchmarksRoot string
 	ModelFetcher   func(context.Context) ([]string, error)
+	// EnableLaunch exposes POST /api/launch and server-owned background jobs.
+	// The zero value keeps the dashboard read-only.
+	EnableLaunch bool
+	// APIKeyEnv names the environment variable resolved server-side for a launch
+	// that needs the model gateway. Empty selects OPENROUTER_API_KEY.
+	APIKeyEnv string
+	// RunCampaign overrides the campaign runner; nil selects RunCampaign. Tests
+	// inject a stub so launch never touches Docker or the network.
+	RunCampaign func(context.Context, Record, *Store, RunOptions) ([]Record, error)
+	// MaxActiveJobs bounds queued/running jobs; values <= 0 select 4.
+	MaxActiveJobs int
+	// tempRoot overrides the parent directory for per-launch temporary manifests.
+	// It is empty in production (system temp directory) and set by tests.
+	tempRoot string
+	// disallowCustomModel restricts launches to catalog models (manifest presets
+	// and the fetched list). The zero value keeps allowCustomModel.
+	disallowCustomModel bool
+	// maxRetainedJobs bounds terminal launch jobs kept in memory; <= 0 selects
+	// defaultMaxRetainedJobs. Tests lower it.
+	maxRetainedJobs int
 }
 
 type catalogResponse struct {
 	Benchmarks            []CatalogBenchmark `json:"benchmarks"`
 	Models                []string           `json:"models"`
 	AllowCustomModel      bool               `json:"allow_custom_model"`
+	LaunchEnabled         bool               `json:"launch_enabled"`
 	ModelCatalogAvailable bool               `json:"model_catalog_available"`
 }
+
+// allowCustomModel is the default model policy: a launch may submit a model
+// that is not a discovered preset. Dashboard.allowCustomModel carries the value
+// that /api/catalog reports and the launch endpoint enforces.
+const allowCustomModel = true
 
 // DiscoverBenchmarks returns safe catalog entries under a benchmark root; invalid entries are skipped.
 func DiscoverBenchmarks(root string) ([]CatalogBenchmark, error) {
@@ -51,11 +79,21 @@ func DiscoverBenchmarks(root string) ([]CatalogBenchmark, error) {
 }
 
 func discoverCatalog(root string) ([]CatalogBenchmark, []string, error) {
+	benchmarks, _, models, err := scanCatalog(root)
+	return benchmarks, models, err
+}
+
+// scanCatalog walks the benchmark root once. Besides the catalog entries and
+// model presets it returns a catalog-ID-to-manifest-path map; the launch endpoint
+// uses the map to resolve a client-supplied ID without ever accepting filesystem
+// paths from the client.
+func scanCatalog(root string) ([]CatalogBenchmark, map[string]string, []string, error) {
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	benchmarks := []CatalogBenchmark{}
+	paths := map[string]string{}
 	seen := map[string]bool{}
 	models := map[string]bool{}
 	// WalkDir uses Lstat and never follows symlinks; symlink entries are rejected below.
@@ -98,6 +136,7 @@ func discoverCatalog(root string) ([]CatalogBenchmark, []string, error) {
 		if !seen[id] {
 			seen[id] = true
 			benchmarks = append(benchmarks, CatalogBenchmark{ID: id, Label: catalogLabel(id)})
+			paths[id] = current
 		}
 		for _, model := range stringsOf(campaign["models"]) {
 			models[model] = true
@@ -107,12 +146,12 @@ func discoverCatalog(root string) ([]CatalogBenchmark, []string, error) {
 	if walkErr != nil {
 		if errors.Is(walkErr, os.ErrNotExist) {
 			// A missing root is an empty catalog, not a server error; runs create it lazily.
-			return []CatalogBenchmark{}, []string{}, nil
+			return []CatalogBenchmark{}, map[string]string{}, []string{}, nil
 		}
-		return nil, nil, walkErr
+		return nil, nil, nil, walkErr
 	}
 	sort.Slice(benchmarks, func(i, j int) bool { return benchmarks[i].ID < benchmarks[j].ID })
-	return benchmarks, sortedKeys(models), nil
+	return benchmarks, paths, sortedKeys(models), nil
 }
 
 func skipEntry(entry os.DirEntry) error {

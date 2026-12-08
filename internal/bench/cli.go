@@ -26,6 +26,7 @@ type cliArgs struct {
 	apiKeyEnv                                             string
 	port                                                  int
 	allowContainerOAuth                                   bool
+	enableLaunch                                          bool
 }
 
 type cliParseError struct {
@@ -56,7 +57,7 @@ func commandUsage(command string) string {
 	case "rerun":
 		return "aqp-bench rerun [-h] [--api-key-env API_KEY_ENV] [--allow-container-oauth] run_id"
 	case "dashboard":
-		return "aqp-bench dashboard [-h] [--port PORT]"
+		return "aqp-bench dashboard [-h] [--port PORT] [--api-key-env API_KEY_ENV] [--enable-launch]"
 	default:
 		return "aqp-bench " + command + " [-h]"
 	}
@@ -76,7 +77,7 @@ func rootHelp() string {
 		"    questions           Show pending human requests and complete choice metadata\n" +
 		"    answer              Submit one human reply; structured question replies use JSON\n" +
 		"    rerun               Explicitly rerun a retained definition as a new linked run\n" +
-		"    dashboard           Serve loopback-only live monitoring; no mutation controls\n\n" +
+		"    dashboard           Serve loopback-only live monitoring; read-only unless launch is opted in\n\n" +
 		"options:\n" +
 		"  -h, --help            show this help message and exit\n" +
 		"  --artifacts ARTIFACTS Local persistent artifact directory\n"
@@ -106,7 +107,7 @@ func commandHelp(command string) string {
 	case "rerun":
 		return common + "Explicitly rerun a retained definition as a new linked run\n\npositional arguments:\n  run_id\n\noptions:\n" + options + "  --api-key-env API_KEY_ENV\n  --allow-container-oauth\n                        Opt in to ephemeral per-run OAuth login inside Antigravity and Claude Code containers\n"
 	case "dashboard":
-		return common + "Serve loopback-only live monitoring; no mutation controls\n\noptions:\n" + options + "  --port PORT\n"
+		return common + "Serve loopback-only live monitoring; read-only unless launch is opted in\n\noptions:\n" + options + "  --port PORT\n  --api-key-env API_KEY_ENV\n                        Environment variable containing the gateway key resolved server-side for launches\n  --enable-launch\n                        Opt in to POST /api/launch and bounded server-owned background runs\n"
 	default:
 		return rootHelp()
 	}
@@ -213,7 +214,7 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 			case "questions":
 				allowed = []string{"--run-id"}
 			case "dashboard":
-				allowed = []string{"--port"}
+				allowed = []string{"--port", "--api-key-env", "--enable-launch"}
 			}
 			token = canonicalCLIOption(token, allowed...)
 			remaining[i] = token
@@ -221,9 +222,13 @@ func parseCLIArgs(args []string) (cliArgs, string, error) {
 				parsed.allowContainerOAuth = true
 				continue
 			}
+			if parsed.command == "dashboard" && token == "--enable-launch" {
+				parsed.enableLaunch = true
+				continue
+			}
 			option := ""
 			for _, name := range allowed {
-				if name != "--allow-container-oauth" && (token == name || strings.HasPrefix(token, name+"=")) {
+				if name != "--allow-container-oauth" && name != "--enable-launch" && (token == name || strings.HasPrefix(token, name+"=")) {
 					option = name
 					break
 				}
@@ -426,7 +431,10 @@ func CLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			return 0
 		case "dashboard":
-			dashboard, dashboardErr := NewDashboard(store, parsed.port)
+			dashboard, dashboardErr := NewDashboardWithOptions(store, parsed.port, DashboardOptions{
+				EnableLaunch: parsed.enableLaunch,
+				APIKeyEnv:    parsed.apiKeyEnv,
+			})
 			if dashboardErr != nil {
 				return writeError(dashboardErr)
 			}
