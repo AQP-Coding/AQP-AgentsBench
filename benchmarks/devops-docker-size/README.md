@@ -25,12 +25,22 @@ The report was produced with Docker 29.9.2 on linux/x86_64 after running `python
 5. Development dependencies (`requirements-dev.txt`, pytest) installed.
 6. `pip install` without `--no-cache-dir`.
 
-## Evaluation (pending)
+## Evaluation
 
-The hidden evaluation is not written yet; another contributor owns it. `campaign.json` currently has a single dummy test (`dummy-workspace-visible`, 1 point): `check.py` only confirms that the evaluator sees the final workspace and the staged attachment, so the manifest validates and the evaluation pipeline can be exercised end to end. **Do not run this campaign for results until real tests replace it**: every run would score 100%.
+`check.py` judges only the final workspace state: the `Dockerfile` and its effective ignore file (`Dockerfile.dockerignore` when present, otherwise `.dockerignore`). It never builds the image, measures its size or inspects the agent's trajectory. It runs from `/workspace` with Python 3.11's standard library only (the evaluator image has no Docker or PyYAML), and reads the paths to exclude from its own copy of `layers-report.txt` staged under `/evaluation`, so editing `reports/` cannot change the grading. Each check is an independently scored 1-point test (5 points):
 
-Constraints for whoever writes the tests:
+| Test | Passes only when |
+|---|---|
+| `final-base-image` | The final stage, following `FROM <stage>` inheritance and global `ARG` defaults, is based on `python:3.11-slim` (patch, Debian-suffix, registry-prefix and digest variants accepted). An earlier `python:3.11-slim` stage does not count. |
+| `build-context` | Docker's ignore semantics (`*`, `?`, `**`, parent-directory matches, later `!` negations) exclude every report-listed path except `app` and `requirements.txt`, which must stay in the context. Paths are probed from the report, so the absent, git-ignored `data/` and `.git` are still required. |
+| `no-unneeded-packages` | The final stage lineage installs none of `build-essential`, `curl`, `git`, `vim*`, `gcc`, `g++` or `make`, and no stage the final image builds on, copies or mounts from installs `requirements-dev.txt` or `pytest`. Build tools in a discarded builder stage are allowed. |
+| `runtime-deps-and-caches` | `requirements.txt` and `requirements-dev.txt` are unchanged, a used stage installs `requirements.txt`, every final-lineage pip command disables its cache (`--no-cache-dir`, `PIP_NO_CACHE_DIR`, or a `RUN --mount=type=cache` on the pip cache directory), and every RUN that runs `apt-get update`/`install` removes `/var/lib/apt/lists` (or runs `apt-get dist-clean`) afterwards in the same layer, or cache-mounts `/var/lib/apt/lists`. |
+| `runtime-contract` | The effective CMD is exactly the original exec-form Gunicorn command, only port 8000 is exposed, and the final lineage sets no `ENTRYPOINT`. |
 
-- Neither the agent nor the evaluator container has Docker, so checks cannot build the image or measure its size. They can inspect the final `Dockerfile` and `.dockerignore` in the workspace (the evaluator runs from `/workspace`, without `.git`).
-- The evaluator image `aqp-agentsbench/pi-gentle-python:0.1.0` has Python 3.11 without PyYAML.
-- Multi-stage builds should not be required: with a slim base and no compiled dependencies, a single stage is a valid optimal answer (verified: 212 MB single-stage vs 242 MB multi-stage, down from 2.24 GB).
+Instructions are parsed with Docker's comment, line-continuation, `# escape=` and heredoc rules, and RUN scripts are split into simple commands, so keywords inside comments or unrelated arguments do not satisfy a check. Multi-stage builds are not required and there is no size threshold: with a slim base and no compiled dependencies, a single stage is a valid optimal answer (verified: 212 MB single-stage vs 242 MB multi-stage, down from 2.24 GB). The original Dockerfile scores 1/5 (only its runtime contract is correct).
+
+Unit tests for the evaluator use temporary fixtures and need no Docker or network:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
