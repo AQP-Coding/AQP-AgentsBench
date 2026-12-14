@@ -1,0 +1,24 @@
+2026-03-13T20:00:02.118-05:00 INFO     [orders-api] health check ok (db=ok, cache=ok, auth=ok)
+2026-03-13T20:05:13.004-05:00 INFO     [auth-client] service account svc-orders bound to directory, token valid for 3600s
+2026-03-13T20:12:30.761-05:00 ERROR    [export] report generation failed for job 7713: query exceeded 30s statement timeout
+2026-03-13T20:20:02.140-05:00 INFO     [orders-api] health check ok (db=ok, cache=ok, auth=ok)
+2026-03-13T20:33:18.402-05:00 WARN     [db-pool] pool utilization 78% (39/50)
+2026-03-13T20:40:02.133-05:00 INFO     [orders-api] health check ok (db=ok, cache=ok, auth=ok)
+2026-03-13T20:55:47.019-05:00 WARN     [tls] certificate for api.example.internal expires in 12 days
+2026-03-13T21:00:02.129-05:00 INFO     [orders-api] health check ok (db=ok, cache=ok, auth=ok)
+2026-03-13T21:04:45.310-05:00 INFO     [auth-client] service account token expiring, re-binding svc-orders
+2026-03-13T21:04:45.318-05:00 ERROR    [auth-client] bind failed for svc-orders: directory server unreachable (ldap://dir01.example.internal:389)
+2026-03-13T21:04:45.402-05:00 ERROR    [db-pool] cannot open connection: credentials unavailable
+2026-03-13T21:04:45.410-05:00 CRITICAL [orders-api] readiness check failed (db=error, cache=ok, auth=error), rejecting requests with 503
+2026-03-13T21:06:15.330-05:00 ERROR    [auth-client] bind failed for svc-orders: directory server unreachable (ldap://dir01.example.internal:389)
+2026-03-13T21:09:15.341-05:00 ERROR    [auth-client] bind failed for svc-orders: directory server unreachable (ldap://dir01.example.internal:389)
+2026-03-13T21:15:15.352-05:00 ERROR    [auth-client] bind failed for svc-orders: directory server unreachable (ldap://dir01.example.internal:389)
+2026-03-13T21:20:07.660-05:00 ERROR    [cache] redis connection reset by peer (10.0.2.30:6379)
+2026-03-13T21:20:07.912-05:00 INFO     [cache] reconnected to redis 10.0.2.30:6379
+2026-03-13T21:25:15.361-05:00 ERROR    [auth-client] bind failed for svc-orders: directory server unreachable (ldap://dir01.example.internal:389)
+2026-03-13T21:35:15.374-05:00 ERROR    [auth-client] bind failed for svc-orders: directory server unreachable (ldap://dir01.example.internal:389)
+2026-03-13T21:40:15.381-05:00 INFO     [auth-client] service account svc-orders bound to directory, token valid for 3600s
+2026-03-13T21:40:15.502-05:00 INFO     [db-pool] connection pool restored (10/50)
+2026-03-13T21:40:20.004-05:00 INFO     [orders-api] readiness check ok (db=ok, cache=ok, auth=ok), accepting requests
+2026-03-13T21:45:02.118-05:00 WARN     [db-pool] pool utilization 81% (41/50)
+2026-03-13T21:50:02.120-05:00 INFO     [orders-api] health check ok (db=ok, cache=ok, auth=ok)

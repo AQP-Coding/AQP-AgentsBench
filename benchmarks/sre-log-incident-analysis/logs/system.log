@@ -1,0 +1,21 @@
+2026-03-14T01:00:00.004Z app01 systemd[1]: INFO Started Daily rotation of log files.
+2026-03-14T01:05:12.880Z app01 nslcd[812]: INFO connected to LDAP server ldap://dir01.example.internal:389
+2026-03-14T01:30:00.117Z app01 CRON[2231]: INFO (root) CMD (/usr/local/bin/backup-config.sh)
+2026-03-14T01:42:09.551Z app01 kernel[0]: WARN EXT4-fs (sdb1): /var usage at 86%
+2026-03-14T01:50:02.306Z app01 ntpd[640]: ERROR unable to resolve pool.ntp.example.org: Temporary failure in name resolution
+2026-03-14T01:50:33.902Z app01 ntpd[640]: INFO resolved pool.ntp.example.org, synchronized to 192.0.2.123, stratum 2
+2026-03-14T02:00:00.010Z app01 CRON[2390]: INFO (root) CMD (/usr/lib/sysstat/sa1 1 1)
+2026-03-14T02:03:10.412Z app01 nslcd[812]: ERROR failed to bind to LDAP server ldap://dir01.example.internal:389: Can't contact LDAP server: Connection timed out
+2026-03-14T02:03:40.415Z app01 nslcd[812]: ERROR failed to bind to LDAP server ldap://dir01.example.internal:389: Can't contact LDAP server: Connection timed out
+2026-03-14T02:04:10.420Z app01 nslcd[812]: ERROR no available LDAP server found, sleeping 30 seconds
+2026-03-14T02:10:00.008Z app01 CRON[2455]: INFO (root) CMD (/usr/lib/sysstat/sa1 1 1)
+2026-03-14T02:12:44.230Z app01 sshd[3012]: WARN Failed password for invalid user admin from 198.51.100.77 port 52144 ssh2
+2026-03-14T02:15:41.009Z app01 nslcd[812]: ERROR no available LDAP server found, sleeping 60 seconds
+2026-03-14T02:20:00.012Z app01 CRON[2511]: INFO (root) CMD (/usr/lib/sysstat/sa1 1 1)
+2026-03-14T02:27:15.633Z app01 kernel[0]: ERROR usb 1-1: device descriptor read/64, error -71
+2026-03-14T02:30:00.009Z app01 CRON[2577]: INFO (root) CMD (/usr/lib/sysstat/sa1 1 1)
+2026-03-14T02:31:41.011Z app01 nslcd[812]: ERROR no available LDAP server found, sleeping 60 seconds
+2026-03-14T02:39:55.270Z app01 nslcd[812]: INFO connected to LDAP server ldap://dir01.example.internal:389
+2026-03-14T02:40:00.011Z app01 CRON[2640]: INFO (root) CMD (/usr/lib/sysstat/sa1 1 1)
+2026-03-14T02:50:00.010Z app01 CRON[2702]: INFO (root) CMD (/usr/lib/sysstat/sa1 1 1)
+2026-03-14T02:58:31.774Z app01 systemd[1]: INFO Finished Daily apt download activities.

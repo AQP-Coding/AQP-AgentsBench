@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "limits": {"agent_seconds": 300},
+  "models": ["deepseek/deepseek-v4-flash-0731"],
+  "agents": [{"id": "pi-gentle", "kind": "pi", "command": ["gentle-shell", "--link"]}],
+  "tasks": [{
+    "id": "sre-log-incident-analysis",
+    "prompt": "The service orders-api had an incident. Its logs are in logs/: logs/system.log (host app01, syslog-style lines `<timestamp> app01 <process>[<pid>]: <LEVEL> <message>`), logs/app.log (orders-api, lines `<timestamp> <LEVEL> [<logger>] <message>`) and logs/nginx-access.log (load balancer in front of orders-api, nginx access log). Each file uses a different timezone offset. Some errors in the logs are unrelated to the incident.\n\nAnalyze the logs and write report.json at the workspace root. It must be a single JSON object with exactly these keys:\n- \"root_cause\": exactly one of these codes: DNS_RESOLUTION_FAILURE, TLS_CERTIFICATE_EXPIRED, DISK_FULL, CACHE_UNAVAILABLE, DATABASE_POOL_EXHAUSTED, LDAP_DIRECTORY_UNREACHABLE, SLOW_REPORT_QUERY.\n- \"first_failure\": {\"timestamp\": ..., \"component\": ...} for the earliest log line, in any file, that reports the fault that caused the incident (the root cause itself, not a downstream symptom). \"component\" is the process name before `[<pid>]` for a system.log line, the logger name inside `[...]` for an app.log line, or \"nginx\" for an nginx-access.log line.\n- \"incident_window\": {\"start\": ..., \"end\": ...}. \"start\" is the timestamp of the first nginx response with a 5xx status logged at or after first_failure. \"end\" is the timestamp of the last nginx response with a 5xx status in the log.\n- \"error_counts\": an object with exactly the keys \"system\", \"app\" and \"nginx\", each an integer, all three present even if 0. For system.log and app.log, count lines whose LEVEL is ERROR or CRITICAL (not WARN or INFO). For nginx-access.log, count responses with status 500-599 (not 4xx). Count every such line in the whole file, including errors unrelated to the incident.\n- \"summary\": a short non-empty text describing the incident.\n\nEvery timestamp must be an ISO-8601 string with a timezone offset or Z (for example 2026-01-31T23:59:59.250Z or 2026-02-01T00:59:59.250+01:00); any offset is accepted. first_failure.timestamp is checked with a tolerance of 1 second; incident_window start and end with a tolerance of 30 seconds each. Do not modify the files in logs/.",
+    "image": "aqp-agentsbench/pi-gentle-python:0.1.0",
+    "attachments": [{"source": "logs", "target": "logs"}],
+    "evaluation": {
+      "files": [{"source": "check.py", "target": "check.py"}],
+      "tests": [
+        {"id": "report-schema", "score": 1, "command": ["python", "/evaluation/check.py", "schema"]},
+        {"id": "root-cause", "score": 4, "command": ["python", "/evaluation/check.py", "root_cause"]},
+        {"id": "first-failure", "score": 3, "command": ["python", "/evaluation/check.py", "first_failure"]},
+        {"id": "incident-window", "score": 2, "command": ["python", "/evaluation/check.py", "incident_window"]},
+        {"id": "error-counts", "score": 2, "command": ["python", "/evaluation/check.py", "error_counts"]}
+      ]
+    }
+  }]
+}
