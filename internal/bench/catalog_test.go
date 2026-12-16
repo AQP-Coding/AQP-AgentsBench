@@ -27,6 +27,16 @@ func writeCatalogCampaign(t *testing.T, path, models string) {
 	}
 }
 
+func writeCatalogManifest(t *testing.T, path, manifest string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func catalogGet(t *testing.T, client *http.Client, dash *Dashboard, path, method, host string) (int, http.Header, catalogResponse, string) {
 	t.Helper()
 	req, err := http.NewRequest(method, dash.URL+path, nil)
@@ -150,6 +160,32 @@ func TestDiscoverBenchmarksLabelsAndDuplicateIDs(t *testing.T) {
 	}
 }
 
+func TestDiscoverBenchmarksPreviewMetadata(t *testing.T) {
+	root := t.TempDir()
+	writeCatalogManifest(t, filepath.Join(root, "devops-docker-size", "campaign.json"), `{"version":1,"tasks":[{"id":"first","prompt":"p","image":"private/image:secret","evaluation":{"tests":[{"id":"x","score":1,"command":["secret-command-flag"]}],"timeout_seconds":120}},{"id":"second","prompt":"p","image":"img","evaluation":{"tests":[{"id":"x","score":1,"command":["true"]}],"timeout_seconds":60}}],"agents":[{"id":"a","kind":"pi"}],"models":["openai/gpt-5"],"harnesses":[{"id":"h1","mode":"explicit"},{"id":"h2","mode":"explicit"}],"trials":2,"concurrency":3,"limits":{"agent_seconds":45,"cost_usd":0.75}}`)
+	writeCatalogManifest(t, filepath.Join(root, "test1", "campaign-deepseek.json"), `{"version":1,"tasks":[{"id":"t","prompt":"p","image":"img","evaluation":{"tests":[{"id":"x","score":1,"command":["true"]}],"timeout_seconds":90}}],"agents":[{"id":"a","kind":"pi"}],"models":["anthropic/claude"],"trials":4,"concurrency":2,"limits":{"cost_usd":0.25}}`)
+
+	got, err := DiscoverBenchmarks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]CatalogBenchmark{}
+	for _, entry := range got {
+		byID[entry.ID] = entry
+	}
+	if len(byID) != 2 {
+		t.Fatalf("benchmarks = %+v", got)
+	}
+	rootEntry := byID["devops-docker-size"]
+	if rootEntry.Label != "devops-docker-size" || rootEntry.PlannedRuns != 8 || rootEntry.Trials != 2 || rootEntry.Concurrency != 3 || rootEntry.MaxCostUSD != 0.75 || rootEntry.AgentSecondsLimit != 45 || rootEntry.TimeoutSeconds != 120 {
+		t.Fatalf("campaign.json metadata = %+v", rootEntry)
+	}
+	namedEntry := byID["test1/campaign-deepseek"]
+	if namedEntry.Label != "test1 / deepseek" || namedEntry.PlannedRuns != 4 || namedEntry.Trials != 4 || namedEntry.Concurrency != 2 || namedEntry.MaxCostUSD != 0.25 || namedEntry.AgentSecondsLimit != 0 || namedEntry.TimeoutSeconds != 90 {
+		t.Fatalf("campaign-deepseek.json metadata = %+v", namedEntry)
+	}
+}
+
 func TestDiscoverBenchmarksMissingRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "missing")
 	benchmarks, models, err := discoverCatalog(root)
@@ -187,7 +223,7 @@ func TestCatalogEndpointReadOnlyAndModels(t *testing.T) {
 	if status != 200 || headers.Get("Cache-Control") != "no-store" || headers.Get("X-Content-Type-Options") != "nosniff" || headers.Get("Content-Security-Policy") == "" {
 		t.Fatal(status, headers, body)
 	}
-	if len(response.Benchmarks) != 1 || response.Benchmarks[0].ID != "devops-docker-size" || !response.AllowCustomModel || !reflect.DeepEqual(response.Models, []string{"google/gemini", "openai/gpt-5"}) || !response.ModelCatalogAvailable {
+	if len(response.Benchmarks) != 1 || response.Benchmarks[0].ID != "devops-docker-size" || response.Benchmarks[0].PlannedRuns != 1 || response.Benchmarks[0].Trials != 1 || response.Benchmarks[0].Concurrency != 1 || !response.AllowCustomModel || !reflect.DeepEqual(response.Models, []string{"google/gemini", "openai/gpt-5"}) || !response.ModelCatalogAvailable {
 		t.Fatal(response)
 	}
 	if strings.Contains(body, "secret") {
@@ -209,6 +245,43 @@ func TestCatalogEndpointReadOnlyAndModels(t *testing.T) {
 	}
 	if status, _, _, _ := catalogGet(t, client, dash, "/api/catalog/extra", "GET", ""); status != 404 {
 		t.Fatal(status)
+	}
+}
+
+func TestCatalogEndpointIncludesPreviewMetadata(t *testing.T) {
+	root := t.TempDir()
+	writeCatalogManifest(t, filepath.Join(root, "campaign.json"), `{"version":1,"tasks":[{"id":"t","prompt":"p","image":"private/image:secret","evaluation":{"tests":[{"id":"x","score":1,"command":["secret-command-flag"]}],"timeout_seconds":120}}],"agents":[{"id":"a","kind":"pi"}],"models":["openai/gpt-5"],"trials":2,"concurrency":3,"limits":{"agent_seconds":45,"cost_usd":0.75}}`)
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	dash, err := NewDashboardWithOptions(store, 0, DashboardOptions{
+		BenchmarksRoot: root,
+		ModelFetcher:   func(context.Context) ([]string, error) { return nil, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dash.Close()
+
+	status, _, response, body := catalogGet(t, &http.Client{}, dash, "/api/catalog", "GET", "")
+	if status != 200 || len(response.Benchmarks) != 1 {
+		t.Fatal(status, response, body)
+	}
+	entry := response.Benchmarks[0]
+	if entry.PlannedRuns != 2 || entry.Trials != 2 || entry.Concurrency != 3 || entry.MaxCostUSD != 0.75 || entry.AgentSecondsLimit != 45 || entry.TimeoutSeconds != 120 {
+		t.Fatalf("catalog metadata = %+v", entry)
+	}
+	for _, field := range []string{`"planned_runs":2`, `"trials":2`, `"concurrency":3`, `"max_cost_usd":0.75`, `"agent_seconds_limit":45`, `"timeout_seconds":120`} {
+		if !strings.Contains(body, field) {
+			t.Fatalf("catalog JSON missing %s: %s", field, body)
+		}
+	}
+	for _, leak := range []string{"secret-command-flag", "private/image:secret", "OPENROUTER_API_KEY"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("catalog leaked %q: %s", leak, body)
+		}
 	}
 }
 

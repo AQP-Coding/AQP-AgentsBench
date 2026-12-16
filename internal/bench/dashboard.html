@@ -2,9 +2,24 @@
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>AQP AgentsBench</title>
 <style>body{font:16px system-ui;max-width:1100px;margin:3rem auto;padding:0 1rem;background:#111827;color:#e5e7eb}
-button,select{padding:.5rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #374151;padding:1rem}
-a{color:#93c5fd}#status{color:#a7f3d0}</style>
-<h1>AQP AgentsBench</h1><p>Live monitoring · run controls and human replies are CLI-only.</p>
-<label for="runs">Run </label><select id="runs"></select><p id="status">Connecting…</p>
+button,select,input{padding:.5rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #374151;padding:1rem}
+a{color:#93c5fd}#status,#launch-status,#job-status,#catalog-status{color:#a7f3d0}#copy-status{color:#fcd34d}
+[hidden]{display:none!important}label{display:inline-block;margin:.35rem .5rem .35rem 0}
+#launch-section{border:1px solid #374151;padding:1rem;margin:1rem 0}</style>
+<h1>AQP AgentsBench</h1><p>Live monitoring · human replies remain CLI-only · benchmark launch is opt-in.</p>
+<label for="runs">Run </label><select id="runs"></select><button id="copy-run-id" type="button" hidden>Copy ID</button>
+<p id="run-id-row" hidden>Run ID: <code id="run-id"></code></p><p id="run-times"></p><p id="copy-status" role="status"></p>
+<p id="status">Connecting…</p>
 <h2>Metrics and evaluation</h2><pre id="details"></pre><h2>Recent events</h2><pre id="events"></pre>
+<section id="launch-section" hidden aria-labelledby="launch-heading">
+<h2 id="launch-heading">Run benchmark</h2>
+<label for="benchmark">Benchmark </label><select id="benchmark"></select>
+<input id="benchmark-id" type="text" maxlength="200" autocomplete="off" placeholder="benchmark-id" aria-label="Benchmark ID" hidden>
+<label for="model">Model </label><select id="model"></select>
+<span id="custom-model-field" hidden><label for="custom-model">Custom model </label><input id="custom-model" type="text" maxlength="200" autocomplete="off" placeholder="provider/model"></span>
+<button id="launch-button" type="button">Launch benchmark</button>
+<pre id="launch-preview">Select a benchmark and model.</pre>
+<p id="launch-status" role="status"></p><p id="job-status" role="status"></p><p id="catalog-status" role="status"></p>
+<p><strong>Billing notice:</strong> live execution is billable. Cost limits are best-effort and are not a guaranteed cap.</p>
+</section>
 <script src="/app.js" defer></script></html>
