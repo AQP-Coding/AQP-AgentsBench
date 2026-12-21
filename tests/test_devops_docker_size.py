@@ -6,6 +6,7 @@ Run from the repository root with only the standard library:
 """
 
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -166,6 +167,16 @@ class EvaluatorTest(unittest.TestCase):
         ))
         self.assert_all_pass()
 
+    def test_tab_and_flag_terminator_pass(self):
+        for run in ("RUN\tpip", "RUN --  pip", "RUN --network=default -- pip"):
+            with self.subTest(run=run):
+                self.write("Dockerfile", SINGLE_STAGE.replace("RUN pip", run))
+                self.assert_all_pass()
+
+    def test_malformed_flag_reports_a_reason(self):
+        self.write("Dockerfile", SINGLE_STAGE.replace("RUN pip", "RUN --=x pip"))
+        self.assert_fails("runtime-deps-and-caches", "invalid flag in RUN")
+
     def test_original_dockerfile_keeps_only_runtime_contract(self):
         self.write("Dockerfile", ORIGINAL_DOCKERFILE)
         (self.root / ".dockerignore").unlink()
@@ -187,11 +198,19 @@ class EvaluatorTest(unittest.TestCase):
             "RUN --mount=type=cache,target=/tmp/cache pip install -r requirements.txt"))
         self.assert_fails("runtime-deps-and-caches", "pip cache")
 
-    def test_exported_pip_no_cache_dir_passes(self):
-        self.write("Dockerfile", SINGLE_STAGE.replace(
-            "RUN pip install --no-cache-dir -r requirements.txt",
-            "RUN export PIP_NO_CACHE_DIR=1 && pip install -r requirements.txt"))
-        self.assertEqual(self.failures("runtime-deps-and-caches"), [])
+    def test_pip_cache_disabled_through_variables(self):
+        cases = {
+            "RUN export PIP_NO_CACHE_DIR=1 && pip install -r requirements.txt": True,
+            "RUN PIP_NO_CACHE_DIR=1; export PIP_NO_CACHE_DIR; pip install -r requirements.txt": True,
+            "ENV OPTS=--no-cache-dir\nRUN pip install $OPTS -r requirements.txt": True,
+            # Not exported, so pip never sees it.
+            "RUN PIP_NO_CACHE_DIR=1; pip install -r requirements.txt": False,
+        }
+        for run, passes in cases.items():
+            with self.subTest(run=run):
+                self.write("Dockerfile", SINGLE_STAGE.replace(
+                    "RUN pip install --no-cache-dir -r requirements.txt", run))
+                self.assertEqual(not self.failures("runtime-deps-and-caches"), passes)
 
     def test_missing_dockerfile_fails_every_dockerfile_check(self):
         (self.root / "Dockerfile").unlink()
@@ -239,12 +258,19 @@ class EvaluatorTest(unittest.TestCase):
 
     def test_partially_excluded_directory_fails(self):
         self.write(".dockerignore", DOCKERIGNORE.replace("data/\n", "data/events/\n"))
-        self.assert_fails("build-context", "data")
+        self.assertEqual(self.failures("build-context"),
+                         ["report path data is not excluded from the build context"])
 
     def test_required_paths_come_from_report(self):
         self.assertEqual(check.report_paths(), [
             "data", ".git", "app", "tests", "scripts", "requirements.txt",
             "requirements-dev.txt", "README.md", "Dockerfile", ".gitignore"])
+
+    def test_unexcluded_file_is_reported_by_its_own_path(self):
+        self.write("README.md", "")
+        self.write(".dockerignore", DOCKERIGNORE.replace("README.md\n", ""))
+        self.assertEqual(self.failures("build-context"),
+                         ["report path README.md is not excluded from the build context"])
 
     def test_dockerignore_pattern_semantics(self):
         self.assertEqual(check.parse_dockerignore("/data/\n   \n#.git\n  # x\n!./tests\n"),
@@ -254,6 +280,13 @@ class EvaluatorTest(unittest.TestCase):
         self.assertTrue(check.is_excluded(["data", "!data/x", "data/x"], "data/x/y"))
         self.assertFalse(check.is_excluded(["*/data"], "data"))
         self.assertFalse(check.is_excluded(["data", "!data"], "data/events/a.csv"))
+        # Same results as moby/patternmatcher v0.6.1.
+        self.assertTrue(check.is_excluded(["[!a]b"], "ab"))
+        self.assertFalse(check.is_excluded(["[^a]b"], "ab"))
+        self.assertTrue(check.is_excluded(["a**b"], "ax/b"))
+        self.assertFalse(check.is_excluded(["a**b"], "axb"))
+        self.assertTrue(check.is_excluded(["**.pyc"], "app/main.pyc"))
+        self.assertFalse(check.is_excluded(["**.pyc"], "app/main.py"))
 
     def test_excluding_runtime_files_fails(self):
         self.write(".dockerignore", DOCKERIGNORE + "app/main.py\n")
@@ -271,6 +304,20 @@ class EvaluatorTest(unittest.TestCase):
                     f"{package} && rm -rf /var/lib/apt/lists/*\nWORKDIR /app")))
                 self.assert_fails("no-unneeded-packages", package.split("=")[0])
 
+    def test_apt_packages_from_variables_fail(self):
+        install = "apt-get update && apt-get install -y {} && rm -rf /var/lib/apt/lists/*"
+        cases = {
+            "ENV": 'ENV TOOLS="curl git"\nRUN ' + install.format("$TOOLS"),
+            "ENV from ENV": 'ENV A="libpq5 git"\nENV TOOLS=$A\nRUN ' + install.format("${TOOLS}"),
+            "shell variable": 'RUN TOOLS="curl git"; ' + install.format("$TOOLS"),
+            "exported variable": 'RUN export TOOLS="curl git" && ' + install.format("$TOOLS"),
+            "loop": "RUN for tool in curl git; do " + install.format("$tool") + "; done",
+        }
+        for name, run in cases.items():
+            with self.subTest(source=name):
+                self.write("Dockerfile", SINGLE_STAGE.replace("WORKDIR /app", run + "\nWORKDIR /app"))
+                self.assert_fails("no-unneeded-packages", "git")
+
     def test_build_tools_only_in_builder_stage_pass(self):
         self.write("Dockerfile", MULTI_STAGE)
         self.assertEqual(self.failures("no-unneeded-packages"), [])
@@ -284,6 +331,20 @@ class EvaluatorTest(unittest.TestCase):
                 self.write("Dockerfile", SINGLE_STAGE.replace(
                     "pip install --no-cache-dir -r requirements.txt", install))
                 self.assert_fails("no-unneeded-packages", "development")
+
+    def test_dev_requirements_from_variables_fail(self):
+        dockerfile = SINGLE_STAGE.replace("-r requirements.txt", "-r requirements.txt -r $DEV")
+        cases = {
+            "ARG": dockerfile.replace("WORKDIR", "ARG DEV=requirements-dev.txt\nWORKDIR"),
+            "global ARG": "ARG DEV=requirements-dev.txt\n" + dockerfile.replace("WORKDIR", "ARG DEV\nWORKDIR"),
+            "parent stage": dockerfile.replace(
+                "WORKDIR", "ENV DEV=requirements-dev.txt\nFROM base\nWORKDIR").replace(
+                "FROM python:3.11-slim", "FROM python:3.11-slim AS base"),
+        }
+        for name, content in cases.items():
+            with self.subTest(source=name):
+                self.write("Dockerfile", content)
+                self.assert_fails("no-unneeded-packages", "requirements-dev.txt")
 
     def test_dev_requirements_in_copied_builder_stage_fail(self):
         self.write("Dockerfile", MULTI_STAGE.replace(
@@ -363,14 +424,15 @@ class EvaluatorTest(unittest.TestCase):
         self.assertEqual(self.run_cli("runtime-contract").returncode, 0)
         self.assertEqual(self.run_cli("no-such-check").returncode, 2)
 
-    def test_campaign_runs_every_check(self):
-        import json
-        campaign = json.loads((BENCHMARK / "campaign.json").read_text())
-        evaluation = campaign["tasks"][0]["evaluation"]
-        ids = [test["command"][-1] for test in evaluation["tests"]]
-        self.assertEqual(sorted(ids), sorted(check.CHECKS))
-        targets = {item["target"] for item in evaluation["files"]}
-        self.assertEqual(targets, {"check.py", "layers-report.txt"})
+    def test_campaigns_run_every_check(self):
+        for name in ("campaign.json", "campaign-claude-code.json"):
+            with self.subTest(campaign=name):
+                campaign = json.loads((BENCHMARK / name).read_text())
+                evaluation = campaign["tasks"][0]["evaluation"]
+                ids = [test["command"][-1] for test in evaluation["tests"]]
+                self.assertEqual(sorted(ids), sorted(check.CHECKS))
+                targets = {item["target"] for item in evaluation["files"]}
+                self.assertEqual(targets, {"check.py", "layers-report.txt"})
 
 
 if __name__ == "__main__":
