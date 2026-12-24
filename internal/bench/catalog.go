@@ -25,10 +25,17 @@ const (
 	catalogFetchTimeout = 3 * time.Second
 )
 
-// CatalogBenchmark exposes a stable ID and human label, never a server path.
+// CatalogBenchmark exposes a stable ID, human label, and safe run-preview
+// metadata, never a server path, command, URL, environment name, or credential.
 type CatalogBenchmark struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID                string  `json:"id"`
+	Label             string  `json:"label"`
+	PlannedRuns       int     `json:"planned_runs"`
+	Trials            int     `json:"trials"`
+	Concurrency       int     `json:"concurrency"`
+	MaxCostUSD        float64 `json:"max_cost_usd,omitempty"`
+	AgentSecondsLimit float64 `json:"agent_seconds_limit,omitempty"`
+	TimeoutSeconds    float64 `json:"timeout_seconds,omitempty"`
 }
 
 // DashboardOptions configures discovery and the opt-in launch surface. Empty
@@ -138,7 +145,7 @@ func scanCatalog(root string) ([]CatalogBenchmark, map[string]string, []string, 
 		// and still merge every file's manifest models.
 		if !seen[id] {
 			seen[id] = true
-			benchmarks = append(benchmarks, CatalogBenchmark{ID: id, Label: catalogLabel(id)})
+			benchmarks = append(benchmarks, catalogPreview(id, campaign))
 			paths[id] = current
 		}
 		for _, model := range stringsOf(campaign["models"]) {
@@ -202,6 +209,29 @@ func catalogLabel(id string) string {
 		parts[i] = strings.TrimSpace(part)
 	}
 	return strings.Join(parts, " / ")
+}
+
+// catalogPreview derives non-sensitive preview metadata from a validated
+// manifest. Planned runs assume the single model a dashboard launch selects;
+// no file paths, commands, images, URLs, or environment values are exported.
+func catalogPreview(id string, campaign Record) CatalogBenchmark {
+	trials := int(number(campaign["trials"]))
+	preview := CatalogBenchmark{
+		ID:          id,
+		Label:       catalogLabel(id),
+		PlannedRuns: len(records(campaign["tasks"])) * len(records(campaign["agents"])) * len(records(campaign["harnesses"])) * trials,
+		Trials:      trials,
+		Concurrency: int(number(campaign["concurrency"])),
+	}
+	limits := object(campaign["limits"])
+	preview.MaxCostUSD = number(limits["cost_usd"])
+	preview.AgentSecondsLimit = number(limits["agent_seconds"])
+	for _, task := range records(campaign["tasks"]) {
+		if seconds := number(object(task["evaluation"])["timeout_seconds"]); seconds > preview.TimeoutSeconds {
+			preview.TimeoutSeconds = seconds
+		}
+	}
+	return preview
 }
 
 func sortedKeys(values map[string]bool) []string {
