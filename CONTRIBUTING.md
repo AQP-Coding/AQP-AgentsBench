@@ -57,7 +57,7 @@ Start with the [Codebase Guide](docs/CODEBASE-GUIDE.md) to find the package that
 
 ## Testing
 
-Run these from the repository root before every PR:
+Run these from the repository root before every PR. [CI](.github/workflows/ci.yml) runs the same checks, plus benchmark manifest validation, on every pull request:
 
 ```bash
 gofmt -l .          # must print nothing

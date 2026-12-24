@@ -1,0 +1,57 @@
+# Runs the pre-PR checks from CONTRIBUTING.md. No secrets, Docker builds or model calls.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt on these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Test with race detector
+        run: go test -race ./...
+
+      - name: Test benchmark evaluators
+        if: hashFiles('tests/**/*.py') != ''
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate benchmark manifests
+        run: |
+          go build -o "$RUNNER_TEMP/aqp-bench" ./cmd/aqp-bench
+          find benchmarks aqp_bench -name 'campaign*.json' -print0 \
+            | xargs -0 -n1 "$RUNNER_TEMP/aqp-bench" validate
