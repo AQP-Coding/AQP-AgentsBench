@@ -16,9 +16,16 @@
     },
     "attachments": [{"source": "layers-report.txt", "target": "reports/layers-report.txt"}],
     "evaluation": {
-      "files": [{"source": "check.py", "target": "check.py"}],
+      "files": [
+        {"source": "check.py", "target": "check.py"},
+        {"source": "layers-report.txt", "target": "layers-report.txt"}
+      ],
       "tests": [
-        {"id": "dummy-workspace-visible", "score": 1, "command": ["python", "/evaluation/check.py"]}
+        {"id": "final-base-image", "score": 1, "command": ["python", "/evaluation/check.py", "final-base-image"]},
+        {"id": "build-context", "score": 1, "command": ["python", "/evaluation/check.py", "build-context"]},
+        {"id": "no-unneeded-packages", "score": 1, "command": ["python", "/evaluation/check.py", "no-unneeded-packages"]},
+        {"id": "runtime-deps-and-caches", "score": 1, "command": ["python", "/evaluation/check.py", "runtime-deps-and-caches"]},
+        {"id": "runtime-contract", "score": 1, "command": ["python", "/evaluation/check.py", "runtime-contract"]}
       ]
     }
   }]
