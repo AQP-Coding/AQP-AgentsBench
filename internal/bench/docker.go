@@ -26,6 +26,15 @@ import (
 // dockerDefaultExecTimeout bounds Exec calls whose caller supplies no positive timeout.
 const dockerDefaultExecTimeout = 300 * time.Second
 
+// Evaluator container hardening. Evaluators run untrusted benchmark code paths
+// behind subprocess boundaries; they get no network stack and explicit memory
+// and process caps. The hardening is unconditional for evaluator containers:
+// there is no configuration that runs an evaluation without it.
+const (
+	evaluatorMemoryBytes = int64(512) << 20
+	evaluatorPIDsLimit   = int64(256)
+)
+
 // DockerRuntime owns an SDK client and tracks containers created through it.
 // Create it with NewDockerRuntime. Close releases the client, but container Stop
 // and Remove remain the caller's responsibility.
@@ -142,7 +151,7 @@ func (r *DockerRuntime) Start(ctx context.Context, image, workspace string, opti
 		return "", err
 	}
 	defer dockerRemoveMarkers(markers)
-	identity, err := r.dockerLaunch(ctx, image, env, mounts, uid, gid, "/workspace")
+	identity, err := r.dockerLaunch(ctx, image, env, mounts, uid, gid, "/workspace", options.Evaluation != "")
 	if err != nil {
 		return "", err
 	}
@@ -150,7 +159,7 @@ func (r *DockerRuntime) Start(ctx context.Context, image, workspace string, opti
 	if probeErr := r.dockerProbeMounts(ctx, identity, markers); probeErr != nil {
 		_ = r.discard(context.Background(), identity)
 		dockerRemoveMarkers(markers)
-		identity, err = r.dockerLaunch(ctx, image, env, nil, uid, gid, "/tmp")
+		identity, err = r.dockerLaunch(ctx, image, env, nil, uid, gid, "/tmp", options.Evaluation != "")
 		if err != nil {
 			return "", fmt.Errorf("Docker bind mount visibility probe failed (%v); Docker cp fallback failed (%w)", probeErr, err)
 		}
@@ -262,7 +271,7 @@ func dockerRemoveMarkers(markers []dockerMarker) {
 	}
 }
 
-func (r *DockerRuntime) dockerLaunch(ctx context.Context, image string, env map[string]string, mounts []dockerMount, uid, gid int, workdir string) (string, error) {
+func (r *DockerRuntime) dockerLaunch(ctx context.Context, image string, env map[string]string, mounts []dockerMount, uid, gid int, workdir string, evaluation bool) (string, error) {
 	if _, err := r.client.ImageInspect(ctx, image); err != nil {
 		return "", fmt.Errorf("Docker image %q is not available locally (pulls are disabled): %w", image, err)
 	}
@@ -277,13 +286,19 @@ func (r *DockerRuntime) dockerLaunch(ctx context.Context, image string, env map[
 	sort.Strings(vars)
 	init := true
 	uidgid := fmt.Sprintf("%d:%d", uid, gid)
+	hostConfig := &container.HostConfig{CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
+		ExtraHosts: []string{"host.docker.internal:host-gateway"}, Mounts: containerMounts,
+		Tmpfs: map[string]string{"/home/agent": fmt.Sprintf("uid=%d,gid=%d,mode=0700", uid, gid)}, Init: &init}
+	if evaluation {
+		hostConfig.NetworkMode = "none"
+		hostConfig.Memory = evaluatorMemoryBytes
+		pids := evaluatorPIDsLimit
+		hostConfig.PidsLimit = &pids
+	}
 	created, err := r.client.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name: "aqp-" + newID(),
-		Config: &container.Config{Image: image, User: uidgid, Env: vars, WorkingDir: workdir,
-			Entrypoint: []string{"sh"}, Cmd: []string{"-c", "exec sleep infinity"}},
-		HostConfig: &container.HostConfig{CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
-			ExtraHosts: []string{"host.docker.internal:host-gateway"}, Mounts: containerMounts,
-			Tmpfs: map[string]string{"/home/agent": fmt.Sprintf("uid=%d,gid=%d,mode=0700", uid, gid)}, Init: &init},
+		Name:       "aqp-" + newID(),
+		Config:     &container.Config{Image: image, User: uidgid, Env: vars, WorkingDir: workdir, Entrypoint: []string{"sh"}, Cmd: []string{"-c", "exec sleep infinity"}},
+		HostConfig: hostConfig,
 	})
 	if err != nil {
 		return "", fmt.Errorf("Docker operation create failed: %w", err)
