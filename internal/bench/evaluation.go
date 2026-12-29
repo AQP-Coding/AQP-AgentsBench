@@ -207,6 +207,9 @@ func evaluateOne(ctx context.Context, runtime Runtime, snapshot, trusted string,
 	if result.ReturnCode == 125 || result.ReturnCode == 126 || result.ReturnCode == 127 {
 		return nil, fmt.Errorf("Evaluation command/runtime is unavailable")
 	}
+	if result.ReturnCode == 2 {
+		return nil, fmt.Errorf("Evaluator reported an internal error (exit code 2)")
+	}
 	status := "failed"
 	if result.ReturnCode == 0 {
 		status = "passed"

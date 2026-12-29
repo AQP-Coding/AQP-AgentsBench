@@ -29,7 +29,7 @@ SSH sessions, registry logins, or remote daemon credentials.
 | User | Host UID/GID, dropped capabilities, no new privileges |
 | Networking | Normal bridge egress and `host.docker.internal` host-gateway alias |
 | Server | OpenCode listens inside its bridge container, authenticated with an ephemeral password; no published host port |
-| Evaluation | Separate container with a fresh snapshot under the run artifact directory, optional read-only `/workspace`, and trusted read-only `/evaluation` inputs; copy fallback removes write permission and runs tests as a UID distinct from the file owner |
+| Evaluation | Separate container with a fresh snapshot under the run artifact directory, optional read-only `/workspace`, and trusted read-only `/evaluation` inputs; hardened unconditionally with no network stack, a 512 MiB memory cap and a 256-PID cap; copy fallback removes write permission and runs tests as a UID distinct from the file owner |
 | Cleanup | Agent container is stopped before exporting its workspace, then removed; evaluation remains a separate container |
 
 `DockerRuntime.Start(ctx, image, workspace, StartOptions)` returns a container identity.

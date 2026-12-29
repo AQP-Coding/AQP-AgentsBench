@@ -361,9 +361,35 @@ func TestDockerStartUsesRestrictedEngineConfigAndDoesNotPull(t *testing.T) {
 	if !strings.Contains(strings.Join(dockerTestStrings(containerConfig["Env"]), "\n"), "HOME=/home/agent") || hostConfig["Privileged"] == true || hostConfig["NetworkMode"] == "host" {
 		t.Fatalf("container isolation settings violated: %#v %#v", containerConfig, hostConfig)
 	}
+	if hostConfig["NetworkMode"] != "none" || hostConfig["Memory"] != float64(evaluatorMemoryBytes) || hostConfig["PidsLimit"] != float64(evaluatorPIDsLimit) {
+		t.Fatalf("evaluator hardening missing: network=%v memory=%v pids=%v", hostConfig["NetworkMode"], hostConfig["Memory"], hostConfig["PidsLimit"])
+	}
 	mounts := hostConfig["Mounts"].([]any)
 	if len(mounts) != 2 || mounts[1].(map[string]any)["Target"] != "/evaluation" || mounts[1].(map[string]any)["ReadOnly"] != true {
 		t.Fatalf("unexpected mounts: %#v", mounts)
+	}
+}
+
+func TestDockerStartAgentContainerKeepsDefaultHardeningUnapplied(t *testing.T) {
+	d := newFakeDockerDaemon(t)
+	runtime := d.runtime(t)
+	workspace := t.TempDir()
+	if _, err := runtime.Start(context.Background(), "image:test", workspace, StartOptions{
+		Environment: map[string]string{"AQP_GATEWAY_TOKEN": "ephemeral"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var hostConfig map[string]any
+	for _, req := range d.created {
+		hostConfig = req["HostConfig"].(map[string]any)
+	}
+	if hostConfig["NetworkMode"] == "none" || hostConfig["Memory"] == float64(evaluatorMemoryBytes) || hostConfig["PidsLimit"] != nil {
+		t.Fatalf("agent container must keep default network and no evaluator caps: %#v", hostConfig)
+	}
+	if hostConfig["CapDrop"] == nil || hostConfig["SecurityOpt"] == nil {
+		t.Fatalf("agent container lost base hardening: %#v", hostConfig)
 	}
 }
 

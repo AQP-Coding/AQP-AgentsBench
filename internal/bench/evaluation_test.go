@@ -19,6 +19,7 @@ type evaluatorRuntime struct {
 	transport      string
 	missing        bool
 	timeout        bool
+	exitCode       int
 	stops, removes int
 }
 
@@ -38,7 +39,7 @@ func (r *evaluatorRuntime) Exec(_ context.Context, _ string, command []string, _
 	if command[0] == "cat" {
 		return ExecResult{Stdout: r.xml}, nil
 	}
-	return ExecResult{}, nil
+	return ExecResult{ReturnCode: r.exitCode}, nil
 }
 func (r *evaluatorRuntime) ExecAs(c context.Context, id, user string, command []string, d time.Duration) (ExecResult, error) {
 	r.users = append(r.users, user)
@@ -133,5 +134,15 @@ func TestEvaluatorTimeoutDoesNotAwardPoints(t *testing.T) {
 	result, err := Evaluate(context.Background(), r, t.TempDir(), evaluatorDefinition(), "")
 	if err != nil || number(result["earned_score"]) != 0 || records(result["tests"])[0]["status"] != "timed_out" {
 		t.Fatal(result, err)
+	}
+}
+
+func TestEvaluatorExitCodeTwoIsInfrastructureError(t *testing.T) {
+	r := &evaluatorRuntime{xml: `<testsuites><testsuite><testcase/></testsuite></testsuites>`, exitCode: 2}
+	if _, err := Evaluate(context.Background(), r, t.TempDir(), evaluatorDefinition(), ""); err == nil || !strings.Contains(err.Error(), "exit code 2") {
+		t.Fatal(err)
+	}
+	if r.stops != 1 || r.removes != 1 {
+		t.Fatal("cleanup missing", r.stops, r.removes)
 	}
 }
